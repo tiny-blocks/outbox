@@ -6,15 +6,32 @@
 * [Installation](#installation)
 * [How to use](#how-to-use)
     + [Creating the table](#creating-the-table)
+        - [Table columns](#table-columns)
         - [MySQL and MariaDB](#mysql-and-mariadb)
         - [PostgreSQL](#postgresql)
-    + [Storing the events of an aggregate](#storing-the-events-of-an-aggregate)
+    + [Writing](#writing)
+        - [DoctrineOutboxRepository](#doctrineoutboxrepository)
+        - [push](#push)
     + [Publishing integration events](#publishing-integration-events)
+        - [Events with a translator](#events-with-a-translator)
+        - [Events without a translator](#events-without-a-translator)
     + [Payload](#payload)
-        - [Writing a payload serializer](#writing-a-payload-serializer)
-    + [Table and column names](#table-and-column-names)
-    + [Aggregate identities that are not UUIDs](#aggregate-identities-that-are-not-uuids)
+        - [Default payload](#default-payload)
+        - [Transient](#transient)
+        - [preservingMicroseconds](#preservingmicroseconds)
+        - [PayloadSerializer](#payloadserializer)
+        - [SerializedPayload](#serializedpayload)
+    + [Table layout](#table-layout)
+        - [TableLayout](#tablelayout)
+        - [Columns](#columns)
+        - [IdentityColumnType](#identitycolumntype)
+        - [IdentityColumn](#identitycolumn)
     + [Reading the outbox from a relay](#reading-the-outbox-from-a-relay)
+        - [Marking the published rows](#marking-the-published-rows)
+        - [Reading a batch](#reading-a-batch)
+        - [Choosing what to publish](#choosing-what-to-publish)
+        - [Order and duplicates](#order-and-duplicates)
+        - [Removing old rows](#removing-old-rows)
 * [FAQ](#faq)
 * [License](#license)
 * [Contributing](#contributing)
@@ -36,80 +53,7 @@ composer require tiny-blocks/outbox
 
 ## How to use
 
-### Creating the table
-
-The library does not create the table. Add it in a migration of your own.
-
-| Column              | Content                                                                             |
-|---------------------|-------------------------------------------------------------------------------------|
-| `id`                | The UUID of the event. Consumers use it to ignore a repeated event.                 |
-| `payload`           | The fields of the event, as a JSON object.                                          |
-| `revision`          | The revision of the fields of the event, starting at `1`.                           |
-| `event_type`        | The name of the event, such as `OrderPlaced`.                                       |
-| `occurred_at`       | The moment the event happened, in UTC with microseconds.                            |
-| `aggregate_id`      | The identity of the aggregate.                                                      |
-| `aggregate_type`    | The short class name of the aggregate, such as `Order`.                             |
-| `aggregate_version` | The position of the event in the history of its aggregate.                          |
-| `created_at`        | The moment the row was inserted. The database fills it, and the library never does. |
-
-The unique constraint finds two processes that changed the same version of an aggregate at the same time. Do not leave
-it out.
-
-#### MySQL and MariaDB
-
-```sql
-CREATE TABLE outbox_events
-(
-    id                BINARY(16)   NOT NULL,
-    payload           JSON         NOT NULL,
-    revision          INT          NOT NULL,
-    event_type        VARCHAR(255) NOT NULL,
-    occurred_at       TIMESTAMP(6) NOT NULL,
-    aggregate_id      BINARY(16)   NOT NULL,
-    aggregate_type    VARCHAR(255) NOT NULL,
-    aggregate_version BIGINT       NOT NULL,
-    created_at        TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-    PRIMARY KEY (id),
-    CONSTRAINT unq_outbox_events_aggregate_type_aggregate_id_aggregate_version
-        UNIQUE (aggregate_type, aggregate_id, aggregate_version)
-) ENGINE = InnoDB
-  DEFAULT CHARSET = utf8mb4;
-```
-
-MySQL needs version 8.0.19 or later. On MariaDB:
-
-* Keep the sessions in UTC with `SET time_zone = '+00:00'`. In a time zone with daylight saving time, `occurred_at` can
-  be one hour off.
-* When the connection sets `serverVersion`, write the one of MariaDB, such as `11.8.2-MariaDB`.
-
-#### PostgreSQL
-
-```sql
-CREATE TABLE outbox_events
-(
-    id                UUID           NOT NULL,
-    payload           JSONB          NOT NULL,
-    revision          INTEGER        NOT NULL,
-    event_type        VARCHAR(255)   NOT NULL,
-    occurred_at       TIMESTAMPTZ(6) NOT NULL,
-    aggregate_id      UUID           NOT NULL,
-    aggregate_type    VARCHAR(255)   NOT NULL,
-    aggregate_version BIGINT         NOT NULL,
-    created_at        TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (id),
-    CONSTRAINT unq_outbox_events_aggregate_type_aggregate_id_aggregate_version
-        UNIQUE (aggregate_type, aggregate_id, aggregate_version)
-);
-```
-
-* A `UUID` column receives text, so set both identities to `IdentityColumnType::STRING`, as shown in
-  [Table and column names](#table-and-column-names).
-* `JSONB` refuses the null character (`\u0000`) and does not keep the order of the keys. Use `JSON` when that matters.
-
-### Storing the events of an aggregate
-
-Call `push()` with the events of the aggregate, inside the transaction that saves its state and through the same
-connection.
+[Create the table](#creating-the-table), and push the events of the aggregate in the transaction that saves its state.
 
 ```php
 <?php
@@ -177,11 +121,9 @@ $connection = DriverManager::getConnection(params: [
     'password' => 'app'
 ]);
 
-$outbox = new DoctrineOutboxRepository(
-    connection: $connection,
-    serializers: PayloadSerializers::createFrom(elements: [new PayloadSerializerReflection()]),
-    translators: IntegrationEventTranslators::createFromEmpty()
-);
+$serializers = PayloadSerializers::createFrom(elements: [new PayloadSerializerReflection()]);
+$translators = IntegrationEventTranslators::createFromEmpty();
+$outbox = new DoctrineOutboxRepository(connection: $connection, serializers: $serializers, translators: $translators);
 
 $order = Order::place(id: new OrderId(value: Uuid::generateV7()), item: 'book');
 
@@ -195,59 +137,140 @@ $connection->fetchOne('SELECT event_type FROM outbox_events'); # OrderPlaced
 $connection->fetchOne('SELECT payload FROM outbox_events');    # {"item": "book"}
 ```
 
-Every event becomes one row. The library opens no transaction, and it does not retry. Roll back when `push()` throws,
-then load the aggregate again before a new attempt, because `pullEvents()` already emptied it.
+The short examples below use the same imports, classes, and variables.
 
-| Exception                         | Raised when                                                                         |
-|-----------------------------------|-------------------------------------------------------------------------------------|
-| `OutboxRequiresActiveTransaction` | There is no open transaction.                                                       |
-| `DuplicateAggregateVersion`       | Another process already wrote this version of the aggregate.                        |
-| `DuplicateOutboxEvent`            | An event with the same `id` is already in the table.                                |
-| `InvalidPayloadJson`              | The payload is not valid JSON, or cannot be encoded. The message hides the content. |
-| `PayloadSerializerNotConfigured`  | No serializer supports the integration event.                                       |
-| `UnsupportedAggregateIdentity`    | The [identity](#aggregate-identities-that-are-not-uuids) does not fit in a column.  |
+### Creating the table
 
-All of them are in `TinyBlocks\Outbox\Exceptions` and extend `RuntimeException`. Other database errors, such as a
-deadlock or a lost connection, are the exceptions of Doctrine DBAL.
+The library does not create the table. Add it in a migration of your own.
 
-In your classes, depend on the interface `OutboxRepository`, which `DoctrineOutboxRepository` implements.
+#### Table columns
+
+| Column              | Content                                                                             |
+|---------------------|-------------------------------------------------------------------------------------|
+| `id`                | The UUID of the event. Consumers use it to ignore a repeated event.                 |
+| `payload`           | The fields of the event, as a JSON object.                                          |
+| `revision`          | The revision of the fields of the event, starting at `1`.                           |
+| `event_type`        | The name of the event, such as `OrderPlaced`.                                       |
+| `occurred_at`       | The moment the event happened, in UTC with microseconds.                            |
+| `aggregate_id`      | The identity of the aggregate.                                                      |
+| `aggregate_type`    | The short class name of the aggregate, such as `Order`.                             |
+| `aggregate_version` | The position of the event in the history of its aggregate.                          |
+| `created_at`        | The moment the row was inserted. The database fills it, and the library never does. |
+
+The unique constraint finds two processes that changed the same version of an aggregate at the same time. **Without it,
+one change overwrites the other and nobody notices.**
+
+#### MySQL and MariaDB
+
+```sql
+CREATE TABLE outbox_events
+(
+    id                BINARY(16)   NOT NULL,
+    payload           JSON         NOT NULL,
+    revision          INT          NOT NULL,
+    event_type        VARCHAR(255) NOT NULL,
+    occurred_at       TIMESTAMP(6) NOT NULL,
+    aggregate_id      BINARY(16)   NOT NULL,
+    aggregate_type    VARCHAR(255) NOT NULL,
+    aggregate_version BIGINT       NOT NULL,
+    created_at        TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    PRIMARY KEY (id),
+    CONSTRAINT unq_outbox_events_aggregate_type_aggregate_id_aggregate_version
+        UNIQUE (aggregate_type, aggregate_id, aggregate_version)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4;
+```
+
+MySQL needs version 8.0.19 or later. On MariaDB:
+
+* Keep the sessions in UTC with `SET time_zone = '+00:00'`. In a time zone with daylight saving time, `occurred_at` can
+  be one hour off.
+* When the connection sets `serverVersion`, write the one of MariaDB, such as `11.8.2-MariaDB`.
+
+#### PostgreSQL
+
+```sql
+CREATE TABLE outbox_events
+(
+    id                UUID           NOT NULL,
+    payload           JSONB          NOT NULL,
+    revision          INTEGER        NOT NULL,
+    event_type        VARCHAR(255)   NOT NULL,
+    occurred_at       TIMESTAMPTZ(6) NOT NULL,
+    aggregate_id      UUID           NOT NULL,
+    aggregate_type    VARCHAR(255)   NOT NULL,
+    aggregate_version BIGINT         NOT NULL,
+    created_at        TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    CONSTRAINT unq_outbox_events_aggregate_type_aggregate_id_aggregate_version
+        UNIQUE (aggregate_type, aggregate_id, aggregate_version)
+);
+```
+
+* A `UUID` column receives text, so set both identities to `STRING`, as shown in [Columns](#columns). To keep the
+  default `BINARY`, declare both columns as `BYTEA`.
+* `JSONB` refuses the null character (`\u0000`) and does not keep the order of the keys. Use `JSON` when that matters.
+
+### Writing
+
+#### DoctrineOutboxRepository
+
+Writes the events through a connection of Doctrine DBAL. Give it the same connection that saves the aggregate.
+
+| Parameter     | Content                                                                                    |
+|---------------|--------------------------------------------------------------------------------------------|
+| `connection`  | The Doctrine DBAL connection.                                                              |
+| `serializers` | How the [payload](#payloadserializer) of an integration event is written.                  |
+| `translators` | Which events become [integration events](#publishing-integration-events). It can be empty. |
+| `tableLayout` | The [names in your table](#table-layout). Omit it when they are the ones above.            |
+
+In your classes, depend on the interface `TinyBlocks\Outbox\OutboxRepository`, which declares only `push`.
+
+#### push
+
+Writes one row for each event. The library opens no transaction, because the events must be committed or lost together
+with the state of the aggregate. It also does not retry.
+
+```php
+$order = Order::place(id: new OrderId(value: Uuid::generateV7()), item: 'pen');
+$connection->transactional(static fn() => $outbox->push(records: $order->pullEvents()));
+```
+
+Roll back when `push` throws. Then load the aggregate again before a new attempt, because `pullEvents` already emptied
+it. It raises these exceptions of `TinyBlocks\Outbox\Exceptions`:
+
+| Raises                            | When                                                                         |
+|-----------------------------------|------------------------------------------------------------------------------|
+| `OutboxRequiresActiveTransaction` | There is no open transaction.                                                |
+| `DuplicateAggregateVersion`       | Another process already wrote this version of the aggregate.                 |
+| `DuplicateOutboxEvent`            | An event with the same `id` is already in the table.                         |
+| `InvalidPayloadJson`              | The [payload](#serializedpayload) is not valid JSON, or cannot be encoded.   |
+| `PayloadSerializerNotConfigured`  | No [serializer](#payloadserializer) supports the integration event.          |
+| `UnsupportedAggregateIdentity`    | The value of the [identity](#identitycolumntype) does not fit in one column. |
+
+Other database errors, such as a deadlock or a lost connection, are the exceptions of Doctrine DBAL. To retry after one
+of them, run the whole transaction again, from the loading of the aggregate.
 
 ### Publishing integration events
 
-By default the row carries the domain event itself, which is an internal detail of your model. To give other systems a
-stable contract, translate it into an integration event. The row then has the type, the revision, and the payload of the
-integration event.
+A translator turns a domain event, which is internal to your model, into an integration event, which is the contract
+that other systems read.
+
+#### Events with a translator
+
+The row takes the type, the revision, and the payload of the integration event. The first translator that supports the
+record is used.
 
 ```php
 <?php
 
 declare(strict_types=1);
 
-use Doctrine\DBAL\DriverManager;
-use TinyBlocks\BuildingBlocks\Event\DomainEvent;
-use TinyBlocks\BuildingBlocks\Event\DomainEventBehavior;
 use TinyBlocks\BuildingBlocks\Event\EventRecord;
 use TinyBlocks\BuildingBlocks\Event\IntegrationEvent;
 use TinyBlocks\BuildingBlocks\Event\IntegrationEventBehavior;
 use TinyBlocks\BuildingBlocks\Event\IntegrationEventTranslator;
 use TinyBlocks\BuildingBlocks\Event\IntegrationEventTranslators;
-use TinyBlocks\Outbox\DoctrineOutboxRepository;
-use TinyBlocks\Outbox\Serialization\PayloadSerializerReflection;
-use TinyBlocks\Outbox\Serialization\PayloadSerializers;
-
-final readonly class OrderPlaced implements DomainEvent
-{
-    use DomainEventBehavior;
-
-    public function __construct(public string $item)
-    {
-    }
-
-    public function eventType(): string
-    {
-        return 'OrderPlaced';
-    }
-}
 
 final readonly class PurchaseReceived implements IntegrationEvent
 {
@@ -271,22 +294,30 @@ final readonly class OrderPlacedTranslator implements IntegrationEventTranslator
     }
 }
 
-# A pushed OrderPlaced is stored with event_type PurchaseReceived and payload {"product": "book"}.
-$outbox = new DoctrineOutboxRepository(
-    connection: DriverManager::getConnection(params: ['driver' => 'pdo_mysql', 'host' => '127.0.0.1']),
-    serializers: PayloadSerializers::createFrom(elements: [new PayloadSerializerReflection()]),
-    translators: IntegrationEventTranslators::createFrom(elements: [new OrderPlacedTranslator()])
-);
+$translators = IntegrationEventTranslators::createFrom(elements: [new OrderPlacedTranslator()]);
 ```
 
-* The first translator that supports the record is used.
-* `event_type` is the short class name of the integration event, so renaming the class changes the contract.
-* Override `revision()` in the integration event when its fields change. The default is `1`.
+With these `translators` in the repository, the order of the main example is stored with the `event_type`
+`PurchaseReceived` and the payload `{"product": "book"}`.
+
+`event_type` is the short class name of the integration event, so renaming the class changes the contract. When its
+fields change, override `revision` to return `TinyBlocks\BuildingBlocks\Event\Revision::of(value: 2)`. Consumers can
+then tell the two forms apart, and convert the old one with the
+[upcasters of building-blocks](https://github.com/tiny-blocks/building-blocks#upcasting).
+
+#### Events without a translator
+
+The row carries the domain event itself, with its own type, revision, and [default payload](#default-payload). It is
+stored for the unique constraint to work, and it is not a contract, so
+[do not let the relay publish it](#choosing-what-to-publish).
 
 ### Payload
 
-The payload is a JSON object with **every property of the event, the private and protected ones included**. Mark with
-`Transient` what must not be stored, such as personal data or a secret.
+#### Default payload
+
+The payload is a JSON object with **every property of the event, the private and protected ones included**. It is `{}`
+for an event without properties. The repository writes it for the events without a translator, and
+`PayloadSerializerReflection` writes it for the integration events.
 
 ```php
 <?php
@@ -319,13 +350,13 @@ $event = new CustomerRegistered(
     document: '123.456.789-00'
 );
 
-# The payload that the repository writes for this event.
-echo SerializedPayload::fromEvent(event: $event)->toJson();
+SerializedPayload::fromEvent(event: $event)->toJson();
 # {"plan":"annual","customerId":"cus-1","registeredAt":"2026-02-13T08:49:44+00:00"}
 ```
 
 | Property                                 | In the payload                                                   |
 |------------------------------------------|------------------------------------------------------------------|
+| Scalar or `null`                         | Its value.                                                       |
 | Array or collection                      | A list, or an object when the keys are not a sequence from zero. |
 | Backed enum, pure enum                   | Its value, or its name.                                          |
 | `DateTimeInterface`                      | ISO 8601 text, in seconds.                                       |
@@ -333,40 +364,38 @@ echo SerializedPayload::fromEvent(event: $event)->toJson();
 | Value object with one property           | The value of that property.                                      |
 | Value object with two or more properties | An object keyed by property name.                                |
 
-An event without properties becomes `{}`. To keep the microseconds of native dates, call `preservingMicroseconds()`. It
-returns a copy, and there is one for each kind of event:
+#### Transient
+
+Mark with `TinyBlocks\Mapper\Transient` a property that must not be stored, such as personal data or a secret. It is
+`document` in the example above.
+
+#### preservingMicroseconds
+
+Returns a copy that writes the native dates with microseconds, such as `2026-02-13T08:49:44.931408+00:00`. The
+repository has one for the events without a translator, and the serializer has one for the integration events.
 
 ```php
-$outbox = $outbox->preservingMicroseconds();                              # events without a translator
-$serializer = new PayloadSerializerReflection()->preservingMicroseconds(); # integration events
+$precise = $outbox->preservingMicroseconds();
+$serializers = PayloadSerializers::createFrom(elements: [new PayloadSerializerReflection()->preservingMicroseconds()]);
 ```
 
-#### Writing a payload serializer
+Before you use it, check that the consumers read a date with a fraction of a second.
 
-Implement `PayloadSerializer` when an integration event needs another shape. The record gives the event and its
-`aggregateId`, `aggregateType`, `aggregateVersion`, and `occurredAt`.
+#### PayloadSerializer
+
+Implement it when an integration event needs another shape. The record gives the event and its `aggregateId`,
+`aggregateType`, `aggregateVersion`, and `occurredAt`.
 
 ```php
 <?php
 
 declare(strict_types=1);
 
-use TinyBlocks\BuildingBlocks\Event\IntegrationEvent;
-use TinyBlocks\BuildingBlocks\Event\IntegrationEventBehavior;
 use TinyBlocks\BuildingBlocks\Event\IntegrationEventRecord;
 use TinyBlocks\Outbox\Serialization\PayloadSerializer;
 use TinyBlocks\Outbox\Serialization\PayloadSerializerReflection;
 use TinyBlocks\Outbox\Serialization\PayloadSerializers;
 use TinyBlocks\Outbox\Serialization\SerializedPayload;
-
-final readonly class PurchaseReceived implements IntegrationEvent
-{
-    use IntegrationEventBehavior;
-
-    public function __construct(public string $product)
-    {
-    }
-}
 
 final readonly class PurchaseReceivedSerializer implements PayloadSerializer
 {
@@ -384,20 +413,68 @@ final readonly class PurchaseReceivedSerializer implements PayloadSerializer
     }
 }
 
-# Pass it as the serializers of the repository. PayloadSerializerReflection supports every event, so it comes last.
 $serializers = PayloadSerializers::createFrom(elements: [
     new PurchaseReceivedSerializer(),
     new PayloadSerializerReflection()
 ]);
 ```
 
-* Serializers apply only to integration events. An event without a translator never reaches them.
-* `SerializedPayload::from()` takes JSON text that is ready.
+With these `serializers` in the repository, the payload is `{"product": {"name": "book"}, "position": 1}`.
 
-### Table and column names
+The first serializer that supports the record is used. `PayloadSerializerReflection` supports every event, so it comes
+last. Events without a translator never reach the serializers.
 
-Pass a `TableLayout` when your table differs from the default one. This layout is for the `UUID` columns of PostgreSQL,
-with another table name:
+#### SerializedPayload
+
+The JSON text that a serializer returns.
+
+| Method                | Creates it from                                           |
+|-----------------------|-----------------------------------------------------------|
+| `fromArray(payload:)` | An array, which is encoded.                               |
+| `fromEvent(event:)`   | The properties of an object, as the default payload does. |
+| `from(payload:)`      | JSON text that is ready.                                  |
+
+```php
+SerializedPayload::from(payload: '{"product":"book"}')->toJson(); # {"product":"book"}
+```
+
+Raises `InvalidPayloadJson` when the text is not valid JSON, or when the data cannot be encoded. The message tells the
+reason and never the content, which can hold personal data.
+
+### Table layout
+
+Pass a layout as the `tableLayout` of the repository when your table differs from the default one. These types are in
+`TinyBlocks\Outbox\Schema`, and what you leave out keeps its default.
+
+#### TableLayout
+
+| Method of `TableLayout::builder()` | Default                                                           |
+|------------------------------------|-------------------------------------------------------------------|
+| `withColumns(columns:)`            | The [columns](#columns) with their default names.                 |
+| `withTableName(tableName:)`        | `outbox_events`                                                   |
+| `withUniqueConstraint(name:)`      | `unq_outbox_events_aggregate_type_aggregate_id_aggregate_version` |
+
+```php
+<?php
+
+declare(strict_types=1);
+
+use TinyBlocks\Outbox\Schema\TableLayout;
+
+$tableLayout = TableLayout::builder()
+    ->withTableName(tableName: 'order_events')
+    ->withUniqueConstraint(name: 'unq_order_events_version')
+    ->build();
+```
+
+The name of the constraint must be the one in the database, or a `DuplicateAggregateVersion` is reported as a
+`DuplicateOutboxEvent`. PostgreSQL cuts names at 63 characters. SQLite never reports the name, so there it is always a
+`DuplicateOutboxEvent`.
+
+#### Columns
+
+Changes the names of the columns and how the identities are stored. This one is for the `UUID` columns of PostgreSQL,
+with another name for the type:
 
 ```php
 <?php
@@ -410,40 +487,36 @@ use TinyBlocks\Outbox\Schema\TableLayout;
 
 $columns = Columns::builder()
     ->withId(name: 'id', type: IdentityColumnType::STRING)
+    ->withEventType(name: 'kind')
     ->withAggregateId(name: 'aggregate_id', type: IdentityColumnType::STRING)
     ->build();
 
-# Pass it as the tableLayout of the repository.
-$tableLayout = TableLayout::builder()
-    ->withColumns(columns: $columns)
-    ->withTableName(tableName: 'order_events')
-    ->withUniqueConstraint(name: 'unq_order_events_version')
-    ->build();
+$tableLayout = TableLayout::builder()->withColumns(columns: $columns)->build();
 ```
 
-| Builder                  | Methods                                                                                                                                           |
-|--------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------|
-| `TableLayout::builder()` | `withColumns(columns:)`, `withTableName(tableName:)`, `withUniqueConstraint(name:)`                                                               |
-| `Columns::builder()`     | `withId(name:, type:)`, `withAggregateId(name:, type:)`                                                                                           |
-| `Columns::builder()`     | With `name:` only: `withPayload`, `withRevision`, `withEventType`, `withOccurredAt`, `withAggregateType`, `withAggregateVersion`, `withCreatedAt` |
+| Parameters       | Methods of `Columns::builder()`                                                                                                |
+|------------------|--------------------------------------------------------------------------------------------------------------------------------|
+| `name:`, `type:` | `withId`, `withAggregateId`                                                                                                    |
+| `name:`          | `withPayload`, `withRevision`, `withEventType`, `withOccurredAt`, `withAggregateType`, `withAggregateVersion`, `withCreatedAt` |
 
-* What you leave out keeps the default. The type of both identities is `IdentityColumnType::BINARY` by default, which
-  stores the 16 bytes of a UUID.
-* The name of the constraint must be the one in the database, or a `DuplicateAggregateVersion` is reported as a
-  `DuplicateOutboxEvent`. PostgreSQL cuts names at 63 characters. SQLite never reports the name, so there it is always a
-  `DuplicateOutboxEvent`.
+#### IdentityColumnType
 
-### Aggregate identities that are not UUIDs
+| Case                  | Stores                                              | Accepts                              |
+|-----------------------|-----------------------------------------------------|--------------------------------------|
+| `BINARY`, the default | The 16 bytes of a UUID, less than half of its text. | Only a UUID.                         |
+| `STRING`              | The text of the value.                              | Any scalar, `Stringable`, or `Uuid`. |
 
-For an integer, a ULID, or any other text, use `IdentityColumnType::STRING` in `withAggregateId()` and a text column. On
-MySQL and MariaDB give it a binary collation, so that two identities that differ only by case stay different:
+With `BINARY`, `push` raises `Ramsey\Uuid\Exception\InvalidUuidStringException` for a value that is not a UUID.
+
+For an integer, a ULID, or any other text, use `STRING` and a text column. On MySQL and MariaDB give it a binary
+collation, so that two identities that differ only by case stay different:
 
 ```sql
 aggregate_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL
 ```
 
-The value of the identity has to be a scalar, a `Stringable`, or a `Uuid`. A `CompoundIdentity` returns an array and
-raises `UnsupportedAggregateIdentity`, so give it a text form:
+A `CompoundIdentity` returns an array and makes `push` raise `UnsupportedAggregateIdentity`. Give it a text form that is
+different for each identity:
 
 ```php
 <?php
@@ -467,12 +540,25 @@ final readonly class AppointmentId implements CompoundIdentity
     }
 }
 
-echo new AppointmentId(tenantId: 'tenant-1', practitionerId: 'pra-42')->identityValue(); # ["tenant-1","pra-42"]
+new AppointmentId(tenantId: 'tenant-1', practitionerId: 'pra-42')->identityValue(); # ["tenant-1","pra-42"]
 ```
 
-To convert the values in another way, implement `IdentityColumn` and build the columns with `Columns::from()`.
+#### IdentityColumn
+
+Implement it to convert the identities in another way. `name` returns the name of the column, and `convert` receives the
+value of the identity as it is, an array included, and returns the text to store. Pass it to `Columns::from`, which
+takes every column. For the identity that you do not change, use the column of the library:
+
+```php
+IdentityColumnType::BINARY->toColumn(name: 'id')->name(); # id
+```
 
 ### Reading the outbox from a relay
+
+The relay decides whether an event is lost, repeated, or published out of order. One that reads the log of the database
+(change data capture) receives the rows in the order of the commits, and does not need the queries below.
+
+#### Marking the published rows
 
 Add a column that tells which rows were published. The library ignores the columns that it does not know.
 
@@ -488,6 +574,11 @@ On PostgreSQL:
 ALTER TABLE outbox_events ADD COLUMN relayed_at TIMESTAMPTZ(6);
 CREATE INDEX idx_outbox_events_pending ON outbox_events (id) WHERE relayed_at IS NULL;
 ```
+
+**Do not read with a cursor**, such as `id > :last` or `created_at > :last`. Both values are set before the commit, so a
+transaction that commits late leaves a row behind the cursor, and that event is never published.
+
+#### Reading a batch
 
 Each turn of the relay is one transaction. `SKIP LOCKED` lets several relays work without taking the same rows. It needs
 MySQL 8.0, MariaDB 10.6, or PostgreSQL.
@@ -509,18 +600,27 @@ UPDATE outbox_events SET relayed_at = CURRENT_TIMESTAMP(6) WHERE id IN (...);
 COMMIT;
 ```
 
-* **Isolation level.** On MySQL and MariaDB keep `READ COMMITTED`, or each `push()` waits until the relay commits. On
-  PostgreSQL it is the default, so leave that line out.
-* **No cursor.** Do not read with `id > :last` or `created_at > :last`. Both values are set before the commit, so a
-  transaction that commits late leaves a row behind the cursor, and that event is never published.
-* **Internal events.** Publish only the `event_type` values of a list that you keep in the relay, and mark the other
-  rows as relayed. No column tells a domain event from an integration event.
-* **Duplicates.** A relay that stops before its commit publishes the batch again. Consumers have to ignore an `id` that
-  they already processed.
-* **Order.** Only the events of one aggregate have an order, given by `aggregate_version`. Several relays can publish
-  them out of order. Use a single relay, or make the consumers check the version.
-* **Cleaning.** Delete old rows by `relayed_at`, some time after they were published. The unique constraint protects
-  only the versions that are still in the table.
+On MySQL and MariaDB keep `READ COMMITTED`, or each `push` waits until the relay commits. On PostgreSQL it is the
+default, so leave that line out.
+
+#### Choosing what to publish
+
+No column tells a domain event from an integration event. Keep in the relay the list of the `event_type` values to
+publish, and mark the other rows as relayed. A relay that publishes every row turns your internal model into a contract.
+
+#### Order and duplicates
+
+A relay that stops before its commit publishes the batch again. Consumers have to ignore an `id` that they already
+processed.
+
+Only the events of one aggregate have an order, given by `aggregate_version`. Several relays can publish them out of
+order. Use a single relay, divide the aggregates among the relays by a hash of `aggregate_id`, or make the consumers
+check the version.
+
+#### Removing old rows
+
+Delete the rows by `relayed_at`, some time after they were published. The unique constraint protects only the versions
+that are still in the table.
 
 ## FAQ
 
@@ -541,8 +641,8 @@ again on the new state.
 
 ### 04. Can I use the outbox with an event-sourced aggregate?
 
-Yes. `push()` accepts the records of any aggregate, and `pullEvents()` of an `EventSourcingRoot` returns the same type.
-The outbox is not an event store: it does not read the events back.
+Yes. `push` accepts the records of any aggregate, and `pullEvents` of an `EventSourcingRoot` returns the same type. The
+outbox is not an event store: it does not read the events back.
 
 ## License
 
