@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace TinyBlocks\Outbox\Serialization;
 
 use JsonException;
-use TinyBlocks\Mapper\Mapper;
 use TinyBlocks\Outbox\Exceptions\InvalidPayloadJson;
+use TinyBlocks\Outbox\Internal\EventSerializer;
 
 final readonly class SerializedPayload
 {
@@ -49,19 +49,24 @@ final readonly class SerializedPayload
     }
 
     /**
-     * Creates a SerializedPayload from an event object by mapping its public properties.
+     * Creates a SerializedPayload from an event object by mapping its declared properties.
+     *
+     * <p>The payload is always a JSON object keyed by property name, and an event without properties is
+     * written as <code>{}</code>. Every declared property is written, whatever its visibility, except those
+     * marked with <code>TinyBlocks\Mapper\Transient</code>.</p>
      *
      * <p>Delegates to <code>tiny-blocks/mapper</code>, which resolves scalars, nested value objects,
-     * backed and pure enums, and date-times, and unwraps single-property wrappers to their inner
-     * value.</p>
+     * backed and pure enums, and date-times. A nested value object with a single property is written as its
+     * inner value. A native date is written in seconds, and <code>PayloadSerializerReflection</code> can keep
+     * its microseconds.</p>
      *
-     * @param object $event The event whose public properties become the payload.
+     * @param object $event The event whose declared properties become the payload.
      * @return SerializedPayload The serialized payload with the JSON-encoded representation.
      * @throws InvalidPayloadJson If the event cannot be encoded as JSON.
      */
     public static function fromEvent(object $event): SerializedPayload
     {
-        return SerializedPayload::fromArray(payload: Mapper::create()->toArray(source: $event));
+        return EventSerializer::default()->serialize(event: $event);
     }
 
     /**

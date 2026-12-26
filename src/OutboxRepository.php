@@ -10,6 +10,7 @@ use TinyBlocks\Outbox\Exceptions\DuplicateOutboxEvent;
 use TinyBlocks\Outbox\Exceptions\InvalidPayloadJson;
 use TinyBlocks\Outbox\Exceptions\OutboxRequiresActiveTransaction;
 use TinyBlocks\Outbox\Exceptions\PayloadSerializerNotConfigured;
+use TinyBlocks\Outbox\Exceptions\UnsupportedAggregateIdentity;
 
 /**
  * Producer-side contract: persists outbox records as part of the caller's open transaction.
@@ -34,9 +35,10 @@ interface OutboxRepository
      * event record, never on the domain event directly.</p>
      *
      * <p>Records without a matching translator are persisted carrying the domain event itself.
-     * The persisted event type and revision come from the domain event, and the payload is
-     * produced by reflection over the domain event's public properties. No
-     * <code>PayloadSerializer</code> is consulted on this path.</p>
+     * The persisted event type and revision come from the domain event, and the payload is a JSON
+     * object with every property the domain event declares, whatever its visibility, except those
+     * marked with <code>TinyBlocks\Mapper\Transient</code>. No <code>PayloadSerializer</code> is
+     * consulted on this path.</p>
      *
      * <p>The implementation must not open or commit a transaction. It is the caller's
      * responsibility to ensure this call happens inside the same unit of work as the
@@ -48,6 +50,8 @@ interface OutboxRepository
      * @throws DuplicateAggregateVersion When two records share the same aggregate type, id, and aggregate version.
      * @throws PayloadSerializerNotConfigured When a translator matched a domain event but no serializer supports the
      *                                        produced integration event.
+     * @throws UnsupportedAggregateIdentity When the identity of the aggregate has no single value to store, such as
+     *                                      a compound identity.
      * @throws OutboxRequiresActiveTransaction When called outside an active transaction.
      */
     public function push(EventRecords $records): void;

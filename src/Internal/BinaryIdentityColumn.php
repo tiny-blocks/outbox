@@ -4,10 +4,10 @@ declare(strict_types=1);
 
 namespace TinyBlocks\Outbox\Internal;
 
+use Doctrine\DBAL\ParameterType;
 use Ramsey\Uuid\Uuid;
-use TinyBlocks\Outbox\Schema\IdentityColumn;
 
-final readonly class BinaryIdentityColumn implements IdentityColumn
+final readonly class BinaryIdentityColumn implements BuiltInIdentityColumn
 {
     private function __construct(private string $name)
     {
@@ -26,5 +26,10 @@ final readonly class BinaryIdentityColumn implements IdentityColumn
     public function convert(mixed $identityValue): string
     {
         return Uuid::fromString(uuid: (string)$identityValue)->getBytes();
+    }
+
+    public function parameterType(): ParameterType
+    {
+        return ParameterType::BINARY;
     }
 }

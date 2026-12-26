@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace TinyBlocks\Outbox\Exceptions;
 
 use RuntimeException;
+use Stringable;
 use Throwable;
 
 final class DuplicateAggregateVersion extends RuntimeException
@@ -15,10 +16,13 @@ final class DuplicateAggregateVersion extends RuntimeException
         public readonly string $aggregateType,
         public readonly int $aggregateVersion
     ) {
+        $identity = is_scalar($aggregateId) || $aggregateId instanceof Stringable
+            ? $aggregateId
+            : json_encode($aggregateId);
         $template = 'Duplicate aggregate version for <%s/%s> at aggregate version <%d>.';
 
         parent::__construct(
-            message: sprintf($template, $aggregateType, $aggregateId, $aggregateVersion),
+            message: sprintf($template, $aggregateType, $identity, $aggregateVersion),
             previous: $previous
         );
     }
