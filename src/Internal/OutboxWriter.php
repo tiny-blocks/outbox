@@ -14,11 +14,11 @@ use TinyBlocks\Outbox\Exceptions\DuplicateOutboxEvent;
 use TinyBlocks\Outbox\Exceptions\PayloadSerializerNotConfigured;
 use TinyBlocks\Outbox\Schema\TableLayout;
 use TinyBlocks\Outbox\Serialization\PayloadSerializers;
-use TinyBlocks\Outbox\Serialization\SerializedPayload;
 
 final readonly class OutboxWriter
 {
     public function __construct(
+        private EventSerializer $events,
         private Connection $connection,
         private PayloadSerializers $serializers,
         private TableLayout $tableLayout,
@@ -29,16 +29,20 @@ final readonly class OutboxWriter
     public function write(EventRecord $eventRecord): void
     {
         $translator = $this->translators->findFor(record: $eventRecord);
+        $aggregateId = AggregateIdentity::from(
+            column: $this->tableLayout->columns->aggregateId,
+            identity: $eventRecord->aggregateId,
+            aggregateType: $eventRecord->aggregateType
+        );
 
         try {
             if (is_null($translator)) {
-                $insert = OutboxInsert::from(
+                OutboxInsert::from(
                     record: $eventRecord,
-                    payload: SerializedPayload::fromEvent(event: $eventRecord->event),
+                    payload: $this->events->serialize(event: $eventRecord->event),
+                    aggregateId: $aggregateId,
                     tableLayout: $this->tableLayout
-                );
-
-                $this->connection->executeStatement(sql: $insert->sql, params: $insert->parameters);
+                )->executeOn(connection: $this->connection);
 
                 return;
             }
@@ -54,18 +58,17 @@ final readonly class OutboxWriter
                 throw PayloadSerializerNotConfigured::forEventClass(eventClass: $record->event::class);
             }
 
-            $insert = OutboxInsert::from(
+            OutboxInsert::from(
                 record: $record,
                 payload: $payloadSerializer->serialize(record: $record),
+                aggregateId: $aggregateId,
                 tableLayout: $this->tableLayout
-            );
-
-            $this->connection->executeStatement(sql: $insert->sql, params: $insert->parameters);
+            )->executeOn(connection: $this->connection);
         } catch (UniqueConstraintViolationException $exception) {
             if ($this->tableLayout->uniqueConstraint->isViolatedBy(exception: $exception)) {
                 throw DuplicateAggregateVersion::forRecord(
                     previous: $exception,
-                    aggregateId: $eventRecord->aggregateId->identityValue(),
+                    aggregateId: $aggregateId->value,
                     aggregateType: $eventRecord->aggregateType,
                     aggregateVersion: $eventRecord->aggregateVersion->value
                 );
@@ -76,5 +79,10 @@ final readonly class OutboxWriter
                 previous: $exception
             );
         }
+    }
+
+    public function preservingMicroseconds(): OutboxWriter
+    {
+        return clone($this, ['events' => EventSerializer::preservingMicroseconds()]);
     }
 }
