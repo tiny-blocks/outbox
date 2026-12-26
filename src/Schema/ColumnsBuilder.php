@@ -97,6 +97,9 @@ final class ColumnsBuilder
     /**
      * Sets the record creation timestamp column name.
      *
+     * <p>The database fills this column, so the name does not change what is written. It is only exposed through
+     * {@see Columns::$createdAt}, for code that creates or reads the table.</p>
+     *
      * @param string $name The creation timestamp column name.
      * @return ColumnsBuilder The builder for chaining.
      */

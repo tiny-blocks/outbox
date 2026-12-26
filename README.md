@@ -499,6 +499,9 @@ $tableLayout = TableLayout::builder()->withColumns(columns: $columns)->build();
 | `name:`, `type:` | `withId`, `withAggregateId`                                                                                                    |
 | `name:`          | `withPayload`, `withRevision`, `withEventType`, `withOccurredAt`, `withAggregateType`, `withAggregateVersion`, `withCreatedAt` |
 
+`withCreatedAt` does not change what `push` writes, because the database fills that column. It only gives the name to
+code of yours that reads `$columns->createdAt`, such as a migration.
+
 #### IdentityColumnType
 
 | Case                  | Stores                                              | Accepts                              |
