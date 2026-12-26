@@ -5,16 +5,19 @@
     "type": "library",
     "keywords": [
         "ddd",
+        "php",
+        "mysql",
         "outbox",
+        "mariadb",
+        "postgresql",
+        "open-source",
         "tiny-blocks",
-        "event-store",
         "event-driven",
+        "doctrine-dbal",
         "domain-events",
         "event-sourcing",
-        "event-versioning",
-        "event-persistence",
+        "outbox-pattern",
         "integration-events",
-        "event-serialization",
         "transactional-outbox"
     ],
     "authors": [
