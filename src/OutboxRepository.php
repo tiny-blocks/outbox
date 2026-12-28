@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace TinyBlocks\Outbox;
 
 use TinyBlocks\BuildingBlocks\Event\EventRecords;
+use TinyBlocks\BuildingBlocks\Exceptions\InvalidEventType;
 use TinyBlocks\Outbox\Exceptions\DuplicateAggregateVersion;
 use TinyBlocks\Outbox\Exceptions\DuplicateOutboxEvent;
+use TinyBlocks\Outbox\Exceptions\IdentityIsNotUuid;
 use TinyBlocks\Outbox\Exceptions\InvalidPayloadJson;
 use TinyBlocks\Outbox\Exceptions\OutboxRequiresActiveTransaction;
 use TinyBlocks\Outbox\Exceptions\PayloadSerializerNotConfigured;
@@ -36,7 +38,7 @@ interface OutboxRepository
      *
      * <p>Records without a matching translator are persisted carrying the domain event itself.
      * The persisted event type and revision come from the domain event, and the payload is a JSON
-     * object with every property the domain event declares, whatever its visibility, except those
+     * object with every declared property that has a value, whatever its visibility, except those
      * marked with <code>TinyBlocks\Mapper\Transient</code>. No <code>PayloadSerializer</code> is
      * consulted on this path.</p>
      *
@@ -45,7 +47,9 @@ interface OutboxRepository
      * aggregate state change.</p>
      *
      * @param EventRecords $records The records to persist.
-     * @throws InvalidPayloadJson When a serializer produces an invalid JSON payload.
+     * @throws InvalidEventType When the class name of an integration event is not a valid event type.
+     * @throws IdentityIsNotUuid When a binary identity column receives an identity that is not a UUID.
+     * @throws InvalidPayloadJson When a payload is not valid JSON, or an event cannot be written as JSON.
      * @throws DuplicateOutboxEvent When a record with a duplicate id already exists in the outbox.
      * @throws DuplicateAggregateVersion When two records share the same aggregate type, id, and aggregate version.
      * @throws PayloadSerializerNotConfigured When a translator matched a domain event but no serializer supports the

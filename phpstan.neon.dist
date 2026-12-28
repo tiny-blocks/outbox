@@ -5,13 +5,6 @@ parameters:
         - tests
     tmpDir: reports/phpstan
     ignoreErrors:
-        # EventSerializer keeps one Mapper per event type in an array; PHPDoc is prohibited under src/Internal/.
-        - identifier: argument.type
-          path: src/Internal/EventSerializer.php
-        - identifier: method.nonObject
-          path: src/Internal/EventSerializer.php
-        - identifier: missingType.iterableValue
-          path: src/Internal/EventSerializer.php
         # Internal collaborators handle mixed identity values per design; PHPDoc is prohibited under src/Internal/.
         - identifier: cast.string
           path: src/Internal/BinaryIdentityColumn.php

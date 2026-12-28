@@ -8,16 +8,21 @@ use DateTimeImmutable;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\DBAL\ParameterType;
+use Doctrine\DBAL\Statement;
+use Generator;
+use Ramsey\Uuid\Exception\InvalidUuidStringException;
 use Ramsey\Uuid\Uuid;
 use Test\TinyBlocks\Outbox\Models\AppointmentId;
 use Test\TinyBlocks\Outbox\Models\EventRecordFactory;
 use Test\TinyBlocks\Outbox\Models\InventoryReserved;
 use Test\TinyBlocks\Outbox\Models\InvoiceNumber;
 use Test\TinyBlocks\Outbox\Models\Order;
+use Test\TinyBlocks\Outbox\Models\OrderCanceled;
 use Test\TinyBlocks\Outbox\Models\OrderPlaced;
 use Test\TinyBlocks\Outbox\Models\OrderPlacedTranslator;
 use Test\TinyBlocks\Outbox\Models\PaymentId;
 use Test\TinyBlocks\Outbox\Models\PaymentReceived;
+use Test\TinyBlocks\Outbox\Models\ProductReserved;
 use Test\TinyBlocks\Outbox\Models\RefundIssued;
 use Test\TinyBlocks\Outbox\Models\RefundIssuedTranslator;
 use Test\TinyBlocks\Outbox\Models\ShipmentId;
@@ -33,6 +38,7 @@ use TinyBlocks\BuildingBlocks\Uuid as Identifier;
 use TinyBlocks\Outbox\DoctrineOutboxRepository;
 use TinyBlocks\Outbox\Exceptions\DuplicateAggregateVersion;
 use TinyBlocks\Outbox\Exceptions\DuplicateOutboxEvent;
+use TinyBlocks\Outbox\Exceptions\IdentityIsNotUuid;
 use TinyBlocks\Outbox\Exceptions\InvalidPayloadJson;
 use TinyBlocks\Outbox\Exceptions\OutboxRequiresActiveTransaction;
 use TinyBlocks\Outbox\Exceptions\PayloadSerializerNotConfigured;
@@ -83,6 +89,50 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
 
         /** @Then exactly two records are stored */
         self::assertSame(2, (int)self::$connection->fetchOne('SELECT COUNT(*) FROM outbox_events'));
+    }
+
+    public function testPushWhenEventHasLaterRevisionThenItIsStored(): void
+    {
+        /** @Given a repository */
+        $repository = new DoctrineOutboxRepository(
+            connection: self::$connection,
+            serializers: PayloadSerializers::createFromEmpty(),
+            translators: IntegrationEventTranslators::createFromEmpty()
+        );
+
+        /** @And the connection has an active transaction */
+        self::$connection->beginTransaction();
+
+        /** @When pushing an event in its second revision */
+        $repository->push(records: EventRecords::createFrom(elements: [
+            EventRecordFactory::create(event: new OrderCanceled(), aggregateType: 'Order')
+        ]));
+
+        /** @Then the revision of the event is stored */
+        self::assertSame(2, self::$connection->fetchOne('SELECT revision FROM outbox_events'));
+    }
+
+    public function testPushWhenIdentityIsNotUuidThenTheCauseIsKept(): void
+    {
+        /** @Given a repository whose aggregate id column is binary */
+        $repository = new DoctrineOutboxRepository(
+            connection: self::$connection,
+            serializers: PayloadSerializers::createFromEmpty(),
+            translators: IntegrationEventTranslators::createFromEmpty()
+        );
+
+        /** @And the connection has an active transaction */
+        self::$connection->beginTransaction();
+
+        try {
+            /** @When pushing an event of an aggregate identified by a text */
+            $repository->push(records: EventRecords::createFrom(elements: [
+                EventRecordFactory::create(event: new OrderPlaced(), aggregateId: 'order-1', aggregateType: 'Order')
+            ]));
+        } catch (InvalidUuidStringException $exception) {
+            /** @Then the failure to read the UUID is the previous exception */
+            self::assertInstanceOf(InvalidUuidStringException::class, $exception->getPrevious());
+        }
     }
 
     public function testPushWhenCallerRollsBackThenNoRecordPersisted(): void
@@ -147,6 +197,30 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
         self::assertSame($recordId->getBytes(), $row['id']);
     }
 
+    public function testPushWhenIdentityIsNotUuidThenIdentityIsNotUuid(): void
+    {
+        /** @Given a repository whose aggregate id column is binary */
+        $repository = new DoctrineOutboxRepository(
+            connection: self::$connection,
+            serializers: PayloadSerializers::createFromEmpty(),
+            translators: IntegrationEventTranslators::createFromEmpty()
+        );
+
+        /** @And the connection has an active transaction */
+        self::$connection->beginTransaction();
+
+        /** @Then an exception that names the column and hides the identity is thrown */
+        $this->expectException(IdentityIsNotUuid::class);
+        $this->expectExceptionMessageMatches(
+            '/\AColumn <aggregate_id> stores only UUIDs\. Use IdentityColumnType::STRING for any other identity\.\z/'
+        );
+
+        /** @When pushing an event of an aggregate identified by a text */
+        $repository->push(records: EventRecords::createFrom(elements: [
+            EventRecordFactory::create(event: new OrderPlaced(), aggregateId: 'order-1', aggregateType: 'Order')
+        ]));
+    }
+
     public function testPushWhenIdentityWrapsUuidThenItsBytesAreStored(): void
     {
         /** @Given a repository */
@@ -181,10 +255,10 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
 
     public function testPushWhenStringIdentitiesThenTheyAreBoundAsText(): void
     {
-        /** @Given a mocked connection with an active transaction */
-        $connection = $this->createMock(Connection::class);
+        /** @Given a connection */
+        $connection = self::createStub(Connection::class);
 
-        /** @And the connection reports an active transaction */
+        /** @And the connection has an active transaction */
         $connection->method('isTransactionActive')->willReturn(true);
 
         /** @And a table layout with string identity columns */
@@ -197,14 +271,21 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
             )
             ->build();
 
-        /** @Then both identities are bound as text */
-        $connection->expects(self::once())
-            ->method('executeStatement')
-            ->with(self::anything(), self::anything(), [
-                'id'          => ParameterType::STRING,
-                'aggregateId' => ParameterType::STRING
-            ])
-            ->willReturn(1);
+        /** @And a prepared statement */
+        $statement = self::createStub(Statement::class);
+
+        /** @And the connection prepares it */
+        $connection->method('prepare')->willReturn($statement);
+
+        /** @And the types of the bound values, by position */
+        $types = [];
+
+        /** @And the statement keeps each type that it receives */
+        $statement->method('bindValue')->willReturnCallback(
+            function (int $position, mixed $value, ParameterType $type = ParameterType::STRING) use (&$types): void {
+                $types[$position] = $type;
+            }
+        );
 
         /** @When pushing a record with that layout */
         new DoctrineOutboxRepository(
@@ -220,6 +301,9 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
                 )
             ])
         );
+
+        /** @Then both identities are bound as text */
+        self::assertSame([ParameterType::STRING, ParameterType::STRING], [$types[1], $types[2]]);
     }
 
     public function testPushWhenIdentityIsStringableThenItsTextIsStored(): void
@@ -282,6 +366,25 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
 
         /** @When pushing the same record again */
         $repository->push(records: $records);
+    }
+
+    public function testPushWhenEventRecordsIsEmptyThenNothingIsPrepared(): void
+    {
+        /** @Given a connection */
+        $connection = $this->createMock(Connection::class);
+
+        /** @And the connection has an active transaction */
+        $connection->method('isTransactionActive')->willReturn(true);
+
+        /** @Then the connection prepares no statement */
+        $connection->expects(self::never())->method('prepare');
+
+        /** @When pushing no records */
+        new DoctrineOutboxRepository(
+            connection: $connection,
+            serializers: PayloadSerializers::createFromEmpty(),
+            translators: IntegrationEventTranslators::createFromEmpty()
+        )->push(records: EventRecords::createFromEmpty());
     }
 
     public function testPushWhenIdentityIsAnIntegerThenTheNumberIsStored(): void
@@ -353,19 +456,39 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
         self::assertSame(0, (int)self::$connection->fetchOne('SELECT COUNT(*) FROM outbox_events'));
     }
 
+    public function testPushWhenTranslatorRenamesItsParameterThenItIsUsed(): void
+    {
+        /** @Given a repository whose translator gives its parameter another name */
+        $repository = new DoctrineOutboxRepository(
+            connection: self::$connection,
+            serializers: PayloadSerializers::createFrom(elements: [new PayloadSerializerReflection()]),
+            translators: IntegrationEventTranslators::createFrom(elements: [new PositionalTranslator()])
+        );
+
+        /** @And the connection has an active transaction */
+        self::$connection->beginTransaction();
+
+        /** @When pushing an event that the translator supports */
+        $repository->push(records: EventRecords::createFrom(elements: [
+            EventRecordFactory::create(event: new OrderPlaced(), aggregateType: 'Order')
+        ]));
+
+        /** @Then the integration event is stored */
+        self::assertSame('OrderShipped', self::$connection->fetchOne('SELECT event_type FROM outbox_events'));
+    }
+
     public function testPushWhenNullTableLayoutThenSqlUsesDefaultTableName(): void
     {
-        /** @Given a mocked connection with an active transaction */
+        /** @Given a connection */
         $connection = $this->createMock(Connection::class);
 
-        /** @And the connection reports an active transaction */
+        /** @And the connection has an active transaction */
         $connection->method('isTransactionActive')->willReturn(true);
 
         /** @Then the SQL statement targets the default table name */
         $connection->expects(self::once())
-            ->method('executeStatement')
-            ->with(self::stringContains('outbox_events'))
-            ->willReturn(1);
+            ->method('prepare')
+            ->with(self::stringContains('outbox_events'));
 
         /** @When pushing a record using the default table layout */
         new DoctrineOutboxRepository(
@@ -380,6 +503,27 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
                 )
             ])
         );
+    }
+
+    public function testPushWhenSerializerRenamesItsParametersThenItIsUsed(): void
+    {
+        /** @Given a repository whose serializer gives its parameters another name */
+        $repository = new DoctrineOutboxRepository(
+            connection: self::$connection,
+            serializers: PayloadSerializers::createFrom(elements: [new PositionalSerializer()]),
+            translators: IntegrationEventTranslators::createFrom(elements: [new OrderPlacedTranslator()])
+        );
+
+        /** @And the connection has an active transaction */
+        self::$connection->beginTransaction();
+
+        /** @When pushing an event that becomes an integration event */
+        $repository->push(records: EventRecords::createFrom(elements: [
+            EventRecordFactory::create(event: new OrderPlaced(), aggregateType: 'Order')
+        ]));
+
+        /** @Then the payload is the one of the serializer */
+        self::assertSame('{"type": "Order"}', self::$connection->fetchOne('SELECT payload FROM outbox_events'));
     }
 
     public function testPushWhenStringIdentityTypeStoredThenIdIsUuidString(): void
@@ -436,10 +580,10 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
 
     public function testPushWhenCustomTableLayoutThenSqlUsesCustomTableName(): void
     {
-        /** @Given a mocked connection with an active transaction */
+        /** @Given a connection */
         $connection = $this->createMock(Connection::class);
 
-        /** @And the connection reports an active transaction */
+        /** @And the connection has an active transaction */
         $connection->method('isTransactionActive')->willReturn(true);
 
         /** @And a custom table layout with a distinct table name */
@@ -447,9 +591,8 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
 
         /** @Then the SQL statement targets the custom table name */
         $connection->expects(self::once())
-            ->method('executeStatement')
-            ->with(self::stringContains('custom_outbox'))
-            ->willReturn(1);
+            ->method('prepare')
+            ->with(self::stringContains('custom_outbox'));
 
         /** @When pushing a record using the custom table layout */
         new DoctrineOutboxRepository(
@@ -469,20 +612,27 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
 
     public function testPushWhenDefaultLayoutThenIdentitiesAreBoundAsBinary(): void
     {
-        /** @Given a mocked connection with an active transaction */
-        $connection = $this->createMock(Connection::class);
+        /** @Given a connection */
+        $connection = self::createStub(Connection::class);
 
-        /** @And the connection reports an active transaction */
+        /** @And the connection has an active transaction */
         $connection->method('isTransactionActive')->willReturn(true);
 
-        /** @Then both identities are bound as binary */
-        $connection->expects(self::once())
-            ->method('executeStatement')
-            ->with(self::anything(), self::anything(), [
-                'id'          => ParameterType::BINARY,
-                'aggregateId' => ParameterType::BINARY
-            ])
-            ->willReturn(1);
+        /** @And a prepared statement */
+        $statement = self::createStub(Statement::class);
+
+        /** @And the connection prepares it */
+        $connection->method('prepare')->willReturn($statement);
+
+        /** @And the types of the bound values, by position */
+        $types = [];
+
+        /** @And the statement keeps each type that it receives */
+        $statement->method('bindValue')->willReturnCallback(
+            function (int $position, mixed $value, ParameterType $type = ParameterType::STRING) use (&$types): void {
+                $types[$position] = $type;
+            }
+        );
 
         /** @When pushing a record with the default table layout */
         new DoctrineOutboxRepository(
@@ -497,6 +647,45 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
                 )
             ])
         );
+
+        /** @Then both identities are bound as binary */
+        self::assertSame([ParameterType::BINARY, ParameterType::BINARY], [$types[1], $types[2]]);
+    }
+
+    public function testPushWhenEventIdAlreadyExistsThenTheExceptionNamesIt(): void
+    {
+        /** @Given a repository */
+        $repository = new DoctrineOutboxRepository(
+            connection: self::$connection,
+            serializers: PayloadSerializers::createFromEmpty(),
+            translators: IntegrationEventTranslators::createFromEmpty()
+        );
+
+        /** @And the connection has an active transaction */
+        self::$connection->beginTransaction();
+
+        /** @And an event is already in the outbox */
+        $repository->push(records: EventRecords::createFrom(elements: [
+            EventRecordFactory::create(
+                id: Uuid::fromString('018f8e94-1c2a-7c3d-9b4e-5f6a7b8c9d0e'),
+                event: new OrderPlaced(),
+                aggregateType: 'Order'
+            )
+        ]));
+
+        /** @Then an exception that names the repeated id is thrown */
+        $this->expectException(DuplicateOutboxEvent::class);
+        $this->expectExceptionMessage('Event with id <018f8e94-1c2a-7c3d-9b4e-5f6a7b8c9d0e> already exists in outbox.');
+
+        /** @When pushing a new event followed by one with the repeated id */
+        $repository->push(records: EventRecords::createFrom(elements: [
+            EventRecordFactory::create(event: new OrderPlaced(), aggregateType: 'Order'),
+            EventRecordFactory::create(
+                id: Uuid::fromString('018f8e94-1c2a-7c3d-9b4e-5f6a7b8c9d0e'),
+                event: new OrderPlaced(),
+                aggregateType: 'Order'
+            )
+        ]));
     }
 
     public function testPushWhenSingleRecordThenAllFieldsPersistedCorrectly(): void
@@ -552,6 +741,84 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
         self::assertSame('2024-06-01 12:00:00.654321', $row['occurred_at']);
     }
 
+    public function testPushWhenUntranslatedEventHasUuidThenItsTextIsStored(): void
+    {
+        /** @Given a repository without translators */
+        $repository = new DoctrineOutboxRepository(
+            connection: self::$connection,
+            serializers: PayloadSerializers::createFromEmpty(),
+            translators: IntegrationEventTranslators::createFromEmpty()
+        );
+
+        /** @And the identity of a product */
+        $productId = Uuid::fromString('0190b9a4-7a2c-7000-8000-000000000001');
+
+        /** @And its bytes are already read */
+        $productId->getFields();
+
+        /** @And the connection has an active transaction */
+        self::$connection->beginTransaction();
+
+        /** @When pushing an event with that identity */
+        $repository->push(records: EventRecords::createFrom(elements: [
+            EventRecordFactory::create(
+                event: new ProductReserved(quantity: 2, productId: $productId),
+                aggregateType: 'Product'
+            )
+        ]));
+
+        /** @Then the payload has its text */
+        self::assertEquals(
+            ['quantity' => 2, 'productId' => '0190b9a4-7a2c-7000-8000-000000000001'],
+            json_decode(self::$connection->fetchOne('SELECT payload FROM outbox_events'), true)
+        );
+    }
+
+    public function testPushWhenVersionAlreadyExistsThenTheExceptionNamesIt(): void
+    {
+        /** @Given a repository */
+        $repository = new DoctrineOutboxRepository(
+            connection: self::$connection,
+            serializers: PayloadSerializers::createFromEmpty(),
+            translators: IntegrationEventTranslators::createFromEmpty()
+        );
+
+        /** @And the connection has an active transaction */
+        self::$connection->beginTransaction();
+
+        /** @And the seventh version of an aggregate is already in the outbox */
+        $repository->push(records: EventRecords::createFrom(elements: [
+            EventRecordFactory::create(
+                event: new OrderPlaced(),
+                aggregateId: '018f8e94-1c2a-7c3d-9b4e-5f6a7b8c9d0e',
+                aggregateType: 'Order',
+                aggregateVersion: AggregateVersion::of(value: 7)
+            )
+        ]));
+
+        /** @Then an exception that names the seventh version is thrown */
+        $this->expectException(DuplicateAggregateVersion::class);
+        $this->expectExceptionMessage(
+            'Duplicate aggregate version for <Order/018f8e94-1c2a-7c3d-9b4e-5f6a7b8c9d0e> at aggregate version <7>.'
+        );
+
+        /** @When pushing the sixth version followed by the seventh again */
+        $repository->push(records: EventRecords::createFrom(elements: [
+            EventRecordFactory::create(
+                event: new OrderPlaced(),
+                aggregateId: '018f8e94-1c2a-7c3d-9b4e-5f6a7b8c9d0e',
+                aggregateType: 'Order',
+                aggregateVersion: AggregateVersion::of(value: 6)
+            ),
+            EventRecordFactory::create(
+                event: new OrderPlaced(),
+                aggregateId: '018f8e94-1c2a-7c3d-9b4e-5f6a7b8c9d0e',
+                aggregateType: 'Order',
+                aggregateVersion: AggregateVersion::of(value: 7)
+            )
+        ]));
+    }
+
     public function testPushWhenCustomTableNameThenRecordStoredInCustomTable(): void
     {
         /** @Given a custom table layout with a different table name */
@@ -600,6 +867,40 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
         self::assertSame(0, (int)self::$connection->fetchOne('SELECT COUNT(*) FROM outbox_events'));
     }
 
+    public function testPushWhenThirdPayloadIsNotEncodableThenNoRowIsWritten(): void
+    {
+        /** @Given a repository */
+        $repository = new DoctrineOutboxRepository(
+            connection: self::$connection,
+            serializers: PayloadSerializers::createFromEmpty(),
+            translators: IntegrationEventTranslators::createFromEmpty()
+        );
+
+        /** @And the connection has an active transaction */
+        self::$connection->beginTransaction();
+
+        try {
+            /** @When pushing three events, the last with text that JSON cannot hold */
+            $repository->push(records: EventRecords::createFrom(elements: [
+                EventRecordFactory::create(
+                    event: new InventoryReserved(sku: 'SKU-1', quantity: 1),
+                    aggregateType: 'Inventory'
+                ),
+                EventRecordFactory::create(
+                    event: new InventoryReserved(sku: 'SKU-2', quantity: 1),
+                    aggregateType: 'Inventory'
+                ),
+                EventRecordFactory::create(
+                    event: new InventoryReserved(sku: "\xB1\x31", quantity: 1),
+                    aggregateType: 'Inventory'
+                )
+            ]));
+        } catch (InvalidPayloadJson) {
+            /** @Then the open transaction has none of them */
+            self::assertSame(0, self::$connection->fetchOne('SELECT COUNT(*) FROM outbox_events'));
+        }
+    }
+
     public function testPushWhenUuidWithNullBytesThenBytesPreservedInStorage(): void
     {
         /** @Given a UUID whose bytes include a leading null byte */
@@ -630,6 +931,85 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
         /** @Then the retrieved bytes are identical to the original UUID bytes */
         $row = self::$connection->fetchAssociative('SELECT id FROM outbox_events LIMIT 1');
         self::assertSame($recordId->getBytes(), $row['id']);
+    }
+
+    public function testPushWhenIdentityColumnRenamesItsParameterThenItIsUsed(): void
+    {
+        /** @Given a layout whose aggregate id column gives its parameter another name */
+        $tableLayout = TableLayout::builder()
+            ->withTableName(tableName: 'invoice_outbox')
+            ->withColumns(
+                columns: Columns::from(
+                    id: IdentityColumnType::STRING->toColumn(name: 'id'),
+                    payload: 'payload',
+                    revision: 'revision',
+                    createdAt: 'created_at',
+                    eventType: 'event_type',
+                    occurredAt: 'occurred_at',
+                    aggregateId: new PositionalIdentityColumn(name: 'aggregate_id'),
+                    aggregateType: 'aggregate_type',
+                    aggregateVersion: 'aggregate_version'
+                )
+            )
+            ->build();
+
+        /** @And the outbox table is registered for cleanup */
+        self::registerTableForCleanup(tableName: 'invoice_outbox');
+
+        /** @And the outbox table is created */
+        OutboxTableFactory::createWithStringIdentities(
+            connection: self::$connection,
+            tableLayout: $tableLayout
+        );
+
+        /** @And a repository using that layout */
+        $repository = new DoctrineOutboxRepository(
+            connection: self::$connection,
+            serializers: PayloadSerializers::createFromEmpty(),
+            tableLayout: $tableLayout,
+            translators: IntegrationEventTranslators::createFromEmpty()
+        );
+
+        /** @And the connection has an active transaction */
+        self::$connection->beginTransaction();
+
+        /** @When pushing an event of an aggregate identified by a number */
+        $repository->push(records: EventRecords::createFrom(elements: [
+            EventRecord::from(
+                event: new OrderPlaced(),
+                aggregateId: new InvoiceNumber(value: 42),
+                aggregateType: 'Invoice',
+                aggregateVersion: AggregateVersion::first()
+            )
+        ]));
+
+        /** @Then the column stores the text that it made from the number */
+        self::assertSame('INV-00042', self::$connection->fetchOne('SELECT aggregate_id FROM invoice_outbox'));
+    }
+
+    public function testPushWhenLazyRecordsRepeatTheirKeysThenAllArePersisted(): void
+    {
+        /** @Given a repository */
+        $repository = new DoctrineOutboxRepository(
+            connection: self::$connection,
+            serializers: PayloadSerializers::createFromEmpty(),
+            translators: IntegrationEventTranslators::createFromEmpty()
+        );
+
+        /** @And lazy records that come from two sources with the same keys */
+        $records = EventRecords::createLazyFromClosure(factory: static function (): Generator {
+            yield from [EventRecordFactory::create(event: new OrderPlaced(), aggregateType: 'Order')];
+            yield from [EventRecordFactory::create(event: new OrderPlaced(), aggregateType: 'Order')];
+        });
+
+        /** @And the connection has an active transaction */
+        self::$connection->beginTransaction();
+
+        /** @When pushing them */
+        $repository->push(records: $records);
+
+        /** @Then the events of both sources are stored */
+        self::assertSame(2, self::$connection->fetchOne('SELECT COUNT(*) FROM outbox_events'));
     }
 
     public function testPushWhenCompoundIdentityThenUnsupportedAggregateIdentity(): void
@@ -785,6 +1165,107 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
         self::assertSame('{}', self::$connection->fetchOne('SELECT payload FROM outbox_events LIMIT 1'));
     }
 
+    public function testPushWhenRecordHasAllFieldsThenTheStatementReceivesThemAll(): void
+    {
+        /** @Given a connection */
+        $connection = self::createStub(Connection::class);
+
+        /** @And the connection has an active transaction */
+        $connection->method('isTransactionActive')->willReturn(true);
+
+        /** @And a table layout with string identity columns */
+        $tableLayout = TableLayout::builder()
+            ->withColumns(
+                columns: Columns::builder()
+                    ->withId(name: 'id', type: IdentityColumnType::STRING)
+                    ->withAggregateId(name: 'aggregate_id', type: IdentityColumnType::STRING)
+                    ->build()
+            )
+            ->build();
+
+        /** @And a prepared statement */
+        $statement = $this->createMock(Statement::class);
+
+        /** @And the connection prepares it */
+        $connection->method('prepare')->willReturn($statement);
+
+        /** @And the bound values, by position */
+        $values = [];
+
+        /** @And the statement keeps each value that it receives */
+        $statement->method('bindValue')->willReturnCallback(
+            function (int $position, mixed $value) use (&$values): void {
+                $values[$position] = $value;
+            }
+        );
+
+        /** @And the statement is executed once */
+        $statement->expects(self::once())->method('executeStatement');
+
+        /** @When pushing a record with all deterministic fields */
+        new DoctrineOutboxRepository(
+            connection: $connection,
+            serializers: PayloadSerializers::createFrom(elements: [new OrderPlacedSerializer()]),
+            tableLayout: $tableLayout,
+            translators: IntegrationEventTranslators::createFrom(elements: [new OrderPlacedTranslator()])
+        )->push(
+            records: EventRecords::createFrom(elements: [
+                EventRecordFactory::create(
+                    id: Uuid::fromString('550e8400-e29b-41d4-a716-446655440000'),
+                    event: new OrderPlaced(),
+                    occurredAt: Utc::fromIso8601(value: '2021-01-01T00:00:00.123456+00:00'),
+                    aggregateId: '6ba7b810-9dad-11d1-80b4-00c04fd430c8',
+                    aggregateType: 'Order'
+                )
+            ])
+        );
+
+        /** @Then the statement receives every value in the order of its columns */
+        self::assertSame(
+            [
+                1 => '550e8400-e29b-41d4-a716-446655440000',
+                2 => '6ba7b810-9dad-11d1-80b4-00c04fd430c8',
+                3 => 'Order',
+                4 => 'OrderShipped',
+                5 => 1,
+                6 => 1,
+                7 => '{}',
+                8 => '2021-01-01T00:00:00.123456+00:00'
+            ],
+            $values
+        );
+    }
+
+    public function testPushWhenThereAreSeveralRecordsThenTheInsertIsPreparedOnce(): void
+    {
+        /** @Given a connection */
+        $connection = $this->createMock(Connection::class);
+
+        /** @And the connection has an active transaction */
+        $connection->method('isTransactionActive')->willReturn(true);
+
+        /** @And a prepared statement */
+        $statement = $this->createMock(Statement::class);
+
+        /** @Then the connection prepares it once */
+        $connection->expects(self::once())->method('prepare')->willReturn($statement);
+
+        /** @And it is executed for each record */
+        $statement->expects(self::exactly(2))->method('executeStatement');
+
+        /** @When pushing two records */
+        new DoctrineOutboxRepository(
+            connection: $connection,
+            serializers: PayloadSerializers::createFromEmpty(),
+            translators: IntegrationEventTranslators::createFromEmpty()
+        )->push(
+            records: EventRecords::createFrom(elements: [
+                EventRecordFactory::create(event: new OrderPlaced(), aggregateType: 'Order'),
+                EventRecordFactory::create(event: new OrderPlaced(), aggregateType: 'Order')
+            ])
+        );
+    }
+
     public function testPushWhenOnlyOrderTranslatorRegisteredThenBothRowsPersisted(): void
     {
         /** @Given a repository with only an order translator and both serializers */
@@ -916,6 +1397,28 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
                 aggregateType: 'Order',
                 aggregateVersion: AggregateVersion::of(value: 1)
             )
+        ]));
+    }
+
+    public function testPushWhenTranslatorViolatesAConstraintThenTheViolationIsKept(): void
+    {
+        /** @Given a repository whose translator breaks a unique constraint of another table */
+        $repository = new DoctrineOutboxRepository(
+            connection: self::$connection,
+            serializers: PayloadSerializers::createFromEmpty(),
+            translators: IntegrationEventTranslators::createFrom(elements: [new ConflictingTranslator()])
+        );
+
+        /** @And the connection has an active transaction */
+        self::$connection->beginTransaction();
+
+        /** @Then the violation is not reported as one of the outbox */
+        $this->expectException(UniqueConstraintViolationException::class);
+        $this->expectExceptionMessage('shipments.PRIMARY');
+
+        /** @When pushing an event that the translator supports */
+        $repository->push(records: EventRecords::createFrom(elements: [
+            EventRecordFactory::create(event: new OrderPlaced(), aggregateType: 'Order')
         ]));
     }
 
@@ -1191,71 +1694,6 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
         self::assertSame('{}', self::$connection->fetchOne('SELECT payload FROM outbox_events LIMIT 1'));
     }
 
-    public function testPushWhenRecordHasAllFieldsThenExecuteStatementReceivesAllBindings(): void
-    {
-        /** @Given a mocked connection with an active transaction */
-        $connection = $this->createMock(Connection::class);
-
-        /** @And the connection reports an active transaction */
-        $connection->method('isTransactionActive')->willReturn(true);
-
-        /** @And a table layout with string identity columns */
-        $tableLayout = TableLayout::builder()
-            ->withColumns(
-                columns: Columns::builder()
-                    ->withId(name: 'id', type: IdentityColumnType::STRING)
-                    ->withAggregateId(name: 'aggregate_id', type: IdentityColumnType::STRING)
-                    ->build()
-            )
-            ->build();
-
-        /** @And a variable to capture the parameters passed to executeStatement */
-        $capturedParameters = null;
-
-        /** @And the connection captures all parameters on executeStatement */
-        $connection->expects(self::once())
-            ->method('executeStatement')
-            ->willReturnCallback(
-                function (string $sql, array $params) use (&$capturedParameters): int {
-                    $capturedParameters = $params;
-                    return 1;
-                }
-            );
-
-        /** @When pushing a record with all deterministic fields */
-        new DoctrineOutboxRepository(
-            connection: $connection,
-            serializers: PayloadSerializers::createFrom(elements: [new OrderPlacedSerializer()]),
-            tableLayout: $tableLayout,
-            translators: IntegrationEventTranslators::createFrom(elements: [new OrderPlacedTranslator()])
-        )->push(
-            records: EventRecords::createFrom(elements: [
-                EventRecordFactory::create(
-                    id: Uuid::fromString('550e8400-e29b-41d4-a716-446655440000'),
-                    event: new OrderPlaced(),
-                    occurredAt: Utc::fromIso8601(value: '2021-01-01T00:00:00.123456+00:00'),
-                    aggregateId: '6ba7b810-9dad-11d1-80b4-00c04fd430c8',
-                    aggregateType: 'Order'
-                )
-            ])
-        );
-
-        /** @Then executeStatement receives all expected parameter bindings */
-        self::assertSame(
-            [
-                'id'               => '550e8400-e29b-41d4-a716-446655440000',
-                'aggregateId'      => '6ba7b810-9dad-11d1-80b4-00c04fd430c8',
-                'aggregateType'    => 'Order',
-                'eventType'        => 'OrderShipped',
-                'revision'         => 1,
-                'aggregateVersion' => 1,
-                'payload'          => '{}',
-                'occurredAt'       => '2021-01-01T00:00:00.123456+00:00'
-            ],
-            $capturedParameters
-        );
-    }
-
     public function testPushWhenSameUntranslatedRecordPushedTwiceThenDuplicateOutboxEvent(): void
     {
         /** @Given a repository with no translators and no serializers */
@@ -1288,11 +1726,17 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
 
     public function testPushWhenUniqueConstraintOnEventIdThenDuplicateOutboxEventIsThrown(): void
     {
-        /** @Given a mocked connection with an active transaction */
+        /** @Given a connection with an active transaction */
         $connection = self::createConfiguredStub(Connection::class, ['isTransactionActive' => true]);
 
-        /** @And the connection raises a duplicate event id violation */
-        $connection->method('executeStatement')->willThrowException(
+        /** @And a prepared statement */
+        $statement = self::createStub(Statement::class);
+
+        /** @And the connection prepares it */
+        $connection->method('prepare')->willReturn($statement);
+
+        /** @And the statement raises a duplicate event id violation */
+        $statement->method('executeStatement')->willThrowException(
             new UniqueConstraintViolationException(
                 new DriverExceptionStub('Duplicate entry for key PRIMARY'),
                 null
@@ -1535,7 +1979,7 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
 
     public function testPushWhenUniqueConstraintWithCustomNameThenDuplicateAggregateVersionIsThrown(): void
     {
-        /** @Given a mocked connection with an active transaction */
+        /** @Given a connection with an active transaction */
         $connection = self::createConfiguredStub(Connection::class, ['isTransactionActive' => true]);
 
         /** @And a custom table layout with a distinct unique constraint name */
@@ -1543,8 +1987,14 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
             ->withUniqueConstraint(name: 'unq_custom_outbox_aggregate_version')
             ->build();
 
-        /** @And the connection raises a violation on the custom constraint name */
-        $connection->method('executeStatement')->willThrowException(
+        /** @And a prepared statement */
+        $statement = self::createStub(Statement::class);
+
+        /** @And the connection prepares it */
+        $connection->method('prepare')->willReturn($statement);
+
+        /** @And the statement raises a violation on the custom constraint name */
+        $statement->method('executeStatement')->willThrowException(
             new UniqueConstraintViolationException(
                 new DriverExceptionStub('Duplicate entry for key unq_custom_outbox_aggregate_version'),
                 null
@@ -1572,11 +2022,17 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
 
     public function testPushWhenUniqueConstraintOnAggregateVersionThenDuplicateAggregateVersionIsThrown(): void
     {
-        /** @Given a mocked connection with an active transaction */
+        /** @Given a connection with an active transaction */
         $connection = self::createConfiguredStub(Connection::class, ['isTransactionActive' => true]);
 
-        /** @And the connection raises an aggregate version constraint violation */
-        $connection->method('executeStatement')->willThrowException(
+        /** @And a prepared statement */
+        $statement = self::createStub(Statement::class);
+
+        /** @And the connection prepares it */
+        $connection->method('prepare')->willReturn($statement);
+
+        /** @And the statement raises an aggregate version constraint violation */
+        $statement->method('executeStatement')->willThrowException(
             new UniqueConstraintViolationException(
                 new DriverExceptionStub(
                     'Duplicate entry for key unq_outbox_events_aggregate_type_aggregate_id_aggregate_version'

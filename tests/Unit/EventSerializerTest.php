@@ -31,4 +31,16 @@ final class EventSerializerTest extends TestCase
         /** @Then the same mapper serves both */
         self::assertSame($mapper, $mappers->getValue($events)[InventoryReserved::class]);
     }
+
+    public function testDefaultWhenAskedTwiceThenTheSameSerializerIsReturned(): void
+    {
+        /** @Given the default serializer */
+        $events = EventSerializer::default();
+
+        /** @When it is asked for again */
+        $again = EventSerializer::default();
+
+        /** @Then the same one is returned, with the mappers that it already has */
+        self::assertSame($events, $again);
+    }
 }

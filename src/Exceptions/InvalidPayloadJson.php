@@ -6,7 +6,11 @@ namespace TinyBlocks\Outbox\Exceptions;
 
 use JsonException;
 use RuntimeException;
+use TinyBlocks\Mapper\Exceptions\MappingFailure;
 
+/**
+ * Raised when the payload of an event is not valid JSON, or the event cannot be written as JSON.
+ */
 final class InvalidPayloadJson extends RuntimeException
 {
     /**
@@ -23,6 +27,23 @@ final class InvalidPayloadJson extends RuntimeException
         $template = 'Payload of <%d> bytes is not valid JSON: %s.';
 
         return new InvalidPayloadJson(message: sprintf($template, strlen($payload), json_last_error_msg()));
+    }
+
+    /**
+     * Creates an InvalidPayloadJson from the failure of the mapper that was reading the event.
+     *
+     * <p>The message names the class of the event and never a value. The previous exception tells which object of the
+     * event was refused.</p>
+     *
+     * @param MappingFailure $cause The failure raised by the mapper.
+     * @param string $eventClass The class of the event.
+     * @return InvalidPayloadJson The created instance.
+     */
+    public static function forMappingFailure(MappingFailure $cause, string $eventClass): InvalidPayloadJson
+    {
+        $template = 'Event <%s> could not be written: an object in it contains itself, or the mapper refused a value.';
+
+        return new InvalidPayloadJson(message: sprintf($template, $eventClass), previous: $cause);
     }
 
     /**

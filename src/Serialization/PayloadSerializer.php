@@ -6,6 +6,9 @@ namespace TinyBlocks\Outbox\Serialization;
 
 use TinyBlocks\BuildingBlocks\Event\IntegrationEventRecord;
 
+/**
+ * Decides how the payload of an integration event is written.
+ */
 interface PayloadSerializer
 {
     /**

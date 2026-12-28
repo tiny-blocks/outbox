@@ -6,6 +6,9 @@ namespace TinyBlocks\Outbox\Exceptions;
 
 use RuntimeException;
 
+/**
+ * Raised when no payload serializer supports an integration event.
+ */
 final class PayloadSerializerNotConfigured extends RuntimeException
 {
     /**

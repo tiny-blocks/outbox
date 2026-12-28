@@ -6,6 +6,9 @@ namespace TinyBlocks\Outbox\Exceptions;
 
 use RuntimeException;
 
+/**
+ * Raised when events are pushed without an open transaction.
+ */
 final class OutboxRequiresActiveTransaction extends RuntimeException
 {
     /**

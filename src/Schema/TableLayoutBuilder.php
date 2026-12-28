@@ -6,6 +6,9 @@ namespace TinyBlocks\Outbox\Schema;
 
 /**
  * Fluent builder for the outbox table layout.
+ *
+ * <p>The methods change the builder and return it, so each layout needs its own
+ * {@see TableLayoutBuilder::create()}.</p>
  */
 final class TableLayoutBuilder
 {
@@ -47,7 +50,7 @@ final class TableLayoutBuilder
      * Sets the column configuration.
      *
      * @param Columns $columns The column configuration to apply.
-     * @return TableLayoutBuilder The builder for chaining.
+     * @return TableLayoutBuilder The same builder, changed.
      */
     public function withColumns(Columns $columns): TableLayoutBuilder
     {
@@ -59,7 +62,7 @@ final class TableLayoutBuilder
      * Sets the outbox table name.
      *
      * @param string $tableName The physical outbox table name.
-     * @return TableLayoutBuilder The builder for chaining.
+     * @return TableLayoutBuilder The same builder, changed.
      */
     public function withTableName(string $tableName): TableLayoutBuilder
     {
@@ -71,7 +74,7 @@ final class TableLayoutBuilder
      * Sets the unique constraint name used to detect duplicate aggregate versions.
      *
      * @param string $name The unique constraint name.
-     * @return TableLayoutBuilder The builder for chaining.
+     * @return TableLayoutBuilder The same builder, changed.
      */
     public function withUniqueConstraint(string $name): TableLayoutBuilder
     {

@@ -8,6 +8,9 @@ use RuntimeException;
 use Stringable;
 use Throwable;
 
+/**
+ * Raised when the outbox already has an event with the same version of the aggregate.
+ */
 final class DuplicateAggregateVersion extends RuntimeException
 {
     private function __construct(
@@ -32,7 +35,7 @@ final class DuplicateAggregateVersion extends RuntimeException
      *
      * @param Throwable|null $previous The driver-level violation that triggered the failure, or null.
      * @param mixed $aggregateId The identifier of the aggregate whose version collided.
-     * @param string $aggregateType The fully-qualified type name of the aggregate.
+     * @param string $aggregateType The short class name of the aggregate.
      * @param int $aggregateVersion The aggregate version that collided with an existing record.
      * @return DuplicateAggregateVersion The created instance.
      */

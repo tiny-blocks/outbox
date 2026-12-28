@@ -7,6 +7,9 @@ namespace TinyBlocks\Outbox\Schema;
 use TinyBlocks\Outbox\Internal\BinaryIdentityColumn;
 use TinyBlocks\Outbox\Internal\StringIdentityColumn;
 
+/**
+ * The form in which an identity is stored: the bytes of a UUID, or text.
+ */
 enum IdentityColumnType: string
 {
     case BINARY = 'binary';
