@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace TinyBlocks\Outbox\Internal;
 
 use Doctrine\DBAL\ParameterType;
+use Ramsey\Uuid\Exception\InvalidUuidStringException;
 use Ramsey\Uuid\Uuid;
+use TinyBlocks\Outbox\Exceptions\IdentityIsNotUuid;
 
 final readonly class BinaryIdentityColumn implements BuiltInIdentityColumn
 {
@@ -25,7 +27,11 @@ final readonly class BinaryIdentityColumn implements BuiltInIdentityColumn
 
     public function convert(mixed $identityValue): string
     {
-        return Uuid::fromString(uuid: (string)$identityValue)->getBytes();
+        try {
+            return Uuid::fromString(uuid: (string)$identityValue)->getBytes();
+        } catch (InvalidUuidStringException $exception) {
+            throw IdentityIsNotUuid::forColumn(name: $this->name, previous: $exception);
+        }
     }
 
     public function parameterType(): ParameterType

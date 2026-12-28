@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace TinyBlocks\Outbox\Schema;
 
+/**
+ * The table of the outbox: its name, its columns, and the constraint that protects the versions.
+ */
 final readonly class TableLayout
 {
     private function __construct(

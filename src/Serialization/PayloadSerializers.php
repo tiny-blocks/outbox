@@ -26,10 +26,8 @@ final class PayloadSerializers extends Collection
      */
     public function findFor(IntegrationEventRecord $record): ?PayloadSerializer
     {
-        $serializer = $this->findBy(
-            predicates: static fn(PayloadSerializer $serializer): bool => $serializer->supports(record: $record)
+        return $this->findBy(
+            predicates: static fn(PayloadSerializer $serializer): bool => $serializer->supports($record)
         );
-
-        return $serializer instanceof PayloadSerializer ? $serializer : null;
     }
 }

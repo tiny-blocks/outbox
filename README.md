@@ -19,6 +19,7 @@
         - [Default payload](#default-payload)
         - [Transient](#transient)
         - [preservingMicroseconds](#preservingmicroseconds)
+        - [withMapper and omittingNulls](#withmapper-and-omittingnulls)
         - [PayloadSerializer](#payloadserializer)
         - [SerializedPayload](#serializedpayload)
     + [Table layout](#table-layout)
@@ -169,7 +170,7 @@ CREATE TABLE outbox_events
     payload           JSON         NOT NULL,
     revision          INT          NOT NULL,
     event_type        VARCHAR(255) NOT NULL,
-    occurred_at       TIMESTAMP(6) NOT NULL,
+    occurred_at       TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     aggregate_id      BINARY(16)   NOT NULL,
     aggregate_type    VARCHAR(255) NOT NULL,
     aggregate_version BIGINT       NOT NULL,
@@ -181,11 +182,12 @@ CREATE TABLE outbox_events
   DEFAULT CHARSET = utf8mb4;
 ```
 
-MySQL needs version 8.0.19 or later. On MariaDB:
-
-* Keep the sessions in UTC with `SET time_zone = '+00:00'`. In a time zone with daylight saving time, `occurred_at` can
-  be one hour off.
-* When the connection sets `serverVersion`, write the one of MariaDB, such as `11.8.2-MariaDB`.
+* **Keep every session in UTC with `SET time_zone = '+00:00'`, the one of the relay too.** In another time zone
+  `occurred_at` is read hours off, and in one with daylight saving time it can be stored one hour off.
+* **Keep the default of `occurred_at`.** Without it, a server with `explicit_defaults_for_timestamp = OFF`, the default
+  of MariaDB before 10.10, overwrites the moment of the event when the relay marks the row.
+* MySQL needs version 8.0.19 or later.
+* When the connection to MariaDB sets `serverVersion`, write the one of MariaDB, such as `11.8.2-MariaDB`.
 
 #### PostgreSQL
 
@@ -200,7 +202,7 @@ CREATE TABLE outbox_events
     aggregate_id      UUID           NOT NULL,
     aggregate_type    VARCHAR(255)   NOT NULL,
     aggregate_version BIGINT         NOT NULL,
-    created_at        TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at        TIMESTAMPTZ(6) NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (id),
     CONSTRAINT unq_outbox_events_aggregate_type_aggregate_id_aggregate_version
         UNIQUE (aggregate_type, aggregate_id, aggregate_version)
@@ -209,6 +211,8 @@ CREATE TABLE outbox_events
 
 * A `UUID` column receives text, so set both identities to `STRING`, as shown in [Columns](#columns). To keep the
   default `BINARY`, declare both columns as `BYTEA`.
+* Keep the default of `created_at`, because the relay reads the rows in that order. `CURRENT_TIMESTAMP` would be the
+  start of the transaction.
 * `JSONB` refuses the null character (`\u0000`) and does not keep the order of the keys. Use `JSON` when that matters.
 
 ### Writing
@@ -237,16 +241,19 @@ $connection->transactional(static fn() => $outbox->push(records: $order->pullEve
 ```
 
 Roll back when `push` throws. Then load the aggregate again before a new attempt, because `pullEvents` already emptied
-it. It raises these exceptions of `TinyBlocks\Outbox\Exceptions`:
+it. It raises these exceptions of `TinyBlocks\Outbox\Exceptions`, except `InvalidEventType`, which is in
+`TinyBlocks\BuildingBlocks\Exceptions`:
 
-| Raises                            | When                                                                         |
-|-----------------------------------|------------------------------------------------------------------------------|
-| `OutboxRequiresActiveTransaction` | There is no open transaction.                                                |
-| `DuplicateAggregateVersion`       | Another process already wrote this version of the aggregate.                 |
-| `DuplicateOutboxEvent`            | An event with the same `id` is already in the table.                         |
-| `InvalidPayloadJson`              | The [payload](#serializedpayload) is not valid JSON, or cannot be encoded.   |
-| `PayloadSerializerNotConfigured`  | No [serializer](#payloadserializer) supports the integration event.          |
-| `UnsupportedAggregateIdentity`    | The value of the [identity](#identitycolumntype) does not fit in one column. |
+| Raises                            | When                                                                           |
+|-----------------------------------|--------------------------------------------------------------------------------|
+| `OutboxRequiresActiveTransaction` | There is no open transaction.                                                  |
+| `DuplicateAggregateVersion`       | Another process already wrote this version of the aggregate.                   |
+| `DuplicateOutboxEvent`            | An event with the same `id` is already in the table.                           |
+| `InvalidPayloadJson`              | The [payload](#serializedpayload) is not valid JSON, or cannot be encoded.     |
+| `IdentityIsNotUuid`               | The identity is not a UUID, and its [column](#identitycolumntype) is `BINARY`. |
+| `PayloadSerializerNotConfigured`  | No [serializer](#payloadserializer) supports the integration event.            |
+| `InvalidEventType`                | The class name of the integration event is not a valid event type.             |
+| `UnsupportedAggregateIdentity`    | The value of the [identity](#identitycolumntype) does not fit in one column.   |
 
 Other database errors, such as a deadlock or a lost connection, are the exceptions of Doctrine DBAL. To retry after one
 of them, run the whole transaction again, from the loading of the aggregate.
@@ -315,9 +322,9 @@ stored for the unique constraint to work, and it is not a contract, so
 
 #### Default payload
 
-The payload is a JSON object with **every property of the event, the private and protected ones included**. It is `{}`
-for an event without properties. The repository writes it for the events without a translator, and
-`PayloadSerializerReflection` writes it for the integration events.
+The payload is a JSON object with **every property of the event that has a value, the private and protected ones
+included**. It is `{}` for an event without properties. The repository writes it for the events without a translator,
+and `PayloadSerializerReflection` writes it for the integration events.
 
 ```php
 <?php
@@ -354,15 +361,20 @@ SerializedPayload::fromEvent(event: $event)->toJson();
 # {"plan":"annual","customerId":"cus-1","registeredAt":"2026-02-13T08:49:44+00:00"}
 ```
 
-| Property                                 | In the payload                                                   |
-|------------------------------------------|------------------------------------------------------------------|
-| Scalar or `null`                         | Its value.                                                       |
-| Array or collection                      | A list, or an object when the keys are not a sequence from zero. |
-| Backed enum, pure enum                   | Its value, or its name.                                          |
-| `DateTimeInterface`                      | ISO 8601 text, in seconds.                                       |
-| `Utc` of building-blocks                 | ISO 8601 text, with microseconds.                                |
-| Value object with one property           | The value of that property.                                      |
-| Value object with two or more properties | An object keyed by property name.                                |
+| Property                                 | In the payload                                                                                                                                   |
+|------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------|
+| Scalar or `null`                         | Its value.                                                                                                                                       |
+| Array or collection                      | A list, or an object when the keys are not a sequence from zero.                                                                                 |
+| Backed enum, pure enum                   | Its value, or its name.                                                                                                                          |
+| `DateTimeInterface`                      | ISO 8601 text, in seconds.                                                                                                                       |
+| `Utc` of building-blocks                 | ISO 8601 text, with microseconds.                                                                                                                |
+| UUID of `ramsey/uuid`                    | Its text.                                                                                                                                        |
+| `DateInterval`                           | ISO 8601 duration, such as `P1DT2H`.                                                                                                             |
+| Value object with one property           | That value. A collection, a `ramsey/uuid`, a `DateInterval`, a `DateTimeZone`, a URI, or an object with several properties stays under its name. |
+| Value object with two or more properties | An object keyed by property name.                                                                                                                |
+
+To write a list after elements were removed from a collection, put its `discardingKeys()` in the event, a method of
+`tiny-blocks/collection` 2.8.
 
 #### Transient
 
@@ -371,8 +383,9 @@ Mark with `TinyBlocks\Mapper\Transient` a property that must not be stored, such
 
 #### preservingMicroseconds
 
-Returns a copy that writes the native dates with microseconds, such as `2026-02-13T08:49:44.931408+00:00`. The
-repository has one for the events without a translator, and the serializer has one for the integration events.
+Returns a copy that writes the native dates, and the `Instant` and the `Period` of `tiny-blocks/time`, with
+microseconds, such as `2026-02-13T08:49:44.931408+00:00`. The repository has one for the events without a translator,
+and the serializer has one for the integration events.
 
 ```php
 $precise = $outbox->preservingMicroseconds();
@@ -380,6 +393,29 @@ $serializers = PayloadSerializers::createFrom(elements: [new PayloadSerializerRe
 ```
 
 Before you use it, check that the consumers read a date with a fraction of a second.
+
+#### withMapper and omittingNulls
+
+Return a copy of `PayloadSerializerReflection` that uses your [mapper](https://github.com/tiny-blocks/mapper), or that
+leaves out the properties that are `null`. The mapper gives the names of the fields and the form of the values inside
+the event. The event itself is always an object. The serializer below writes `packageId` as `package_id`, and no `null`:
+
+```php
+<?php
+
+declare(strict_types=1);
+
+use TinyBlocks\Mapper\Mapper;
+use TinyBlocks\Mapper\SnakeCase;
+use TinyBlocks\Outbox\Serialization\PayloadSerializerReflection;
+use TinyBlocks\Outbox\Serialization\PayloadSerializers;
+
+$serializer = new PayloadSerializerReflection()
+    ->withMapper(mapper: Mapper::create()->withNaming(namingStrategy: SnakeCase::create()))
+    ->omittingNulls();
+
+$serializers = PayloadSerializers::createFrom(elements: [$serializer]);
+```
 
 #### PayloadSerializer
 
@@ -471,6 +507,8 @@ The name of the constraint must be the one in the database, or a `DuplicateAggre
 `DuplicateOutboxEvent`. PostgreSQL cuts names at 63 characters. SQLite never reports the name, so there it is always a
 `DuplicateOutboxEvent`.
 
+The methods of a builder change it and return it, so start a new builder for each layout.
+
 #### Columns
 
 Changes the names of the columns and how the identities are stored. This one is for the `UUID` columns of PostgreSQL,
@@ -509,7 +547,7 @@ code of yours that reads `$columns->createdAt`, such as a migration.
 | `BINARY`, the default | The 16 bytes of a UUID, less than half of its text. | Only a UUID.                         |
 | `STRING`              | The text of the value.                              | Any scalar, `Stringable`, or `Uuid`. |
 
-With `BINARY`, `push` raises `Ramsey\Uuid\Exception\InvalidUuidStringException` for a value that is not a UUID.
+With `BINARY`, `push` raises `IdentityIsNotUuid` for a value that is not a UUID.
 
 For an integer, a ULID, or any other text, use `STRING` and a text column. On MySQL and MariaDB give it a binary
 collation, so that two identities that differ only by case stay different:
@@ -568,14 +606,14 @@ Add a column that tells which rows were published. The library ignores the colum
 ```sql
 ALTER TABLE outbox_events
     ADD COLUMN relayed_at TIMESTAMP(6) NULL DEFAULT NULL,
-    ADD INDEX idx_outbox_events_relayed_at_id (relayed_at, id);
+    ADD INDEX idx_outbox_events_relayed_at_created_at_id (relayed_at, created_at, id);
 ```
 
 On PostgreSQL:
 
 ```sql
 ALTER TABLE outbox_events ADD COLUMN relayed_at TIMESTAMPTZ(6);
-CREATE INDEX idx_outbox_events_pending ON outbox_events (id) WHERE relayed_at IS NULL;
+CREATE INDEX idx_outbox_events_pending ON outbox_events (created_at, id) WHERE relayed_at IS NULL;
 ```
 
 **Do not read with a cursor**, such as `id > :last` or `created_at > :last`. Both values are set before the commit, so a
@@ -587,13 +625,14 @@ Each turn of the relay is one transaction. `SKIP LOCKED` lets several relays wor
 MySQL 8.0, MariaDB 10.6, or PostgreSQL.
 
 ```sql
+SET time_zone = '+00:00';
 SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 START TRANSACTION;
 
 SELECT id, payload, revision, event_type, occurred_at, aggregate_id, aggregate_type, aggregate_version
 FROM outbox_events
 WHERE relayed_at IS NULL
-ORDER BY id
+ORDER BY created_at, id
 LIMIT 100
 FOR UPDATE SKIP LOCKED;
 
@@ -603,8 +642,8 @@ UPDATE outbox_events SET relayed_at = CURRENT_TIMESTAMP(6) WHERE id IN (...);
 COMMIT;
 ```
 
-On MySQL and MariaDB keep `READ COMMITTED`, or each `push` waits until the relay commits. On PostgreSQL it is the
-default, so leave that line out.
+On MySQL and MariaDB keep `READ COMMITTED`, or each `push` waits until the relay commits. On PostgreSQL leave out both
+`SET` lines, because that level is the default and a `TIMESTAMPTZ` is read with its offset.
 
 #### Choosing what to publish
 
@@ -623,7 +662,8 @@ check the version.
 #### Removing old rows
 
 Delete the rows by `relayed_at`, some time after they were published. The unique constraint protects only the versions
-that are still in the table.
+that are still in the table. **Keep the version of the aggregate in its own table.** Computed from this one, it starts
+again at 0 when the rows are deleted, and a consumer that checks the version ignores the new events.
 
 ## FAQ
 

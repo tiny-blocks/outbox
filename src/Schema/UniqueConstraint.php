@@ -6,6 +6,9 @@ namespace TinyBlocks\Outbox\Schema;
 
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 
+/**
+ * The unique constraint that allows one event for each version of an aggregate.
+ */
 final readonly class UniqueConstraint
 {
     private function __construct(public string $name)

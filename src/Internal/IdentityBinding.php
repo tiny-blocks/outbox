@@ -17,7 +17,7 @@ final readonly class IdentityBinding
     {
         return new IdentityBinding(
             type: $column instanceof BuiltInIdentityColumn ? $column->parameterType() : ParameterType::STRING,
-            value: $column->convert(identityValue: $value)
+            value: $column->convert($value)
         );
     }
 }

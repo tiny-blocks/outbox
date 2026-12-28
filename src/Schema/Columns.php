@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace TinyBlocks\Outbox\Schema;
 
+/**
+ * The names of the columns of the outbox table, and how its two identities are stored.
+ */
 final readonly class Columns
 {
     private function __construct(

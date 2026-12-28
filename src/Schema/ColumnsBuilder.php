@@ -6,6 +6,9 @@ namespace TinyBlocks\Outbox\Schema;
 
 /**
  * Fluent builder for the outbox column configuration.
+ *
+ * <p>The methods change the builder and return it, so each set of columns needs its own
+ * {@see ColumnsBuilder::create()}.</p>
  */
 final class ColumnsBuilder
 {
@@ -61,7 +64,7 @@ final class ColumnsBuilder
      *
      * @param string $name The event id column name.
      * @param IdentityColumnType $type The identity storage type.
-     * @return ColumnsBuilder The builder for chaining.
+     * @return ColumnsBuilder The same builder, changed.
      */
     public function withId(string $name, IdentityColumnType $type): ColumnsBuilder
     {
@@ -74,7 +77,7 @@ final class ColumnsBuilder
      * Sets the event payload column name.
      *
      * @param string $name The payload column name.
-     * @return ColumnsBuilder The builder for chaining.
+     * @return ColumnsBuilder The same builder, changed.
      */
     public function withPayload(string $name): ColumnsBuilder
     {
@@ -86,7 +89,7 @@ final class ColumnsBuilder
      * Sets the schema revision column name.
      *
      * @param string $name The revision column name.
-     * @return ColumnsBuilder The builder for chaining.
+     * @return ColumnsBuilder The same builder, changed.
      */
     public function withRevision(string $name): ColumnsBuilder
     {
@@ -101,7 +104,7 @@ final class ColumnsBuilder
      * {@see Columns::$createdAt}, for code that creates or reads the table.</p>
      *
      * @param string $name The creation timestamp column name.
-     * @return ColumnsBuilder The builder for chaining.
+     * @return ColumnsBuilder The same builder, changed.
      */
     public function withCreatedAt(string $name): ColumnsBuilder
     {
@@ -113,7 +116,7 @@ final class ColumnsBuilder
      * Sets the event type column name.
      *
      * @param string $name The event type column name.
-     * @return ColumnsBuilder The builder for chaining.
+     * @return ColumnsBuilder The same builder, changed.
      */
     public function withEventType(string $name): ColumnsBuilder
     {
@@ -125,7 +128,7 @@ final class ColumnsBuilder
      * Sets the event occurrence timestamp column name.
      *
      * @param string $name The occurrence timestamp column name.
-     * @return ColumnsBuilder The builder for chaining.
+     * @return ColumnsBuilder The same builder, changed.
      */
     public function withOccurredAt(string $name): ColumnsBuilder
     {
@@ -138,7 +141,7 @@ final class ColumnsBuilder
      *
      * @param string $name The aggregate id column name.
      * @param IdentityColumnType $type The identity storage type.
-     * @return ColumnsBuilder The builder for chaining.
+     * @return ColumnsBuilder The same builder, changed.
      */
     public function withAggregateId(string $name, IdentityColumnType $type): ColumnsBuilder
     {
@@ -151,7 +154,7 @@ final class ColumnsBuilder
      * Sets the aggregate type column name.
      *
      * @param string $name The aggregate type column name.
-     * @return ColumnsBuilder The builder for chaining.
+     * @return ColumnsBuilder The same builder, changed.
      */
     public function withAggregateType(string $name): ColumnsBuilder
     {
@@ -163,7 +166,7 @@ final class ColumnsBuilder
      * Sets the aggregate version column name.
      *
      * @param string $name The aggregate version column name.
-     * @return ColumnsBuilder The builder for chaining.
+     * @return ColumnsBuilder The same builder, changed.
      */
     public function withAggregateVersion(string $name): ColumnsBuilder
     {

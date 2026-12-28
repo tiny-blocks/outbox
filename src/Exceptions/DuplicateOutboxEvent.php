@@ -8,6 +8,9 @@ use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use RuntimeException;
 use Stringable;
 
+/**
+ * Raised when the outbox already has an event with the same id.
+ */
 final class DuplicateOutboxEvent extends RuntimeException
 {
     /**
