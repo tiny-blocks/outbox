@@ -9,7 +9,6 @@ use DateTimeImmutable;
 use DateTimeZone;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use Ramsey\Uuid\Uuid;
 use Test\TinyBlocks\Outbox\Models\CartReviewed;
 use Test\TinyBlocks\Outbox\Models\Category;
 use Test\TinyBlocks\Outbox\Models\CategoryMoved;
@@ -26,6 +25,7 @@ use Test\TinyBlocks\Outbox\Models\ProductSheet;
 use TinyBlocks\Mapper\Exceptions\UnmappableSource;
 use TinyBlocks\Outbox\Exceptions\InvalidPayloadJson;
 use TinyBlocks\Outbox\Serialization\SerializedPayload;
+use TinyBlocks\Uuid\AnyUuid;
 use Uri\Rfc3986\Uri;
 use Uri\WhatWg\Url;
 
@@ -48,7 +48,7 @@ final class SerializedPayloadTest extends TestCase
         /** @Given an event with a UUID */
         $event = new ProductReserved(
             quantity: 2,
-            productId: Uuid::fromString('0190b9a4-7a2c-7000-8000-000000000001')
+            productId: AnyUuid::fromString(value: '0190b9a4-7a2c-7000-8000-000000000001')
         );
 
         /** @When the payload is created from the event */
@@ -154,21 +154,6 @@ final class SerializedPayloadTest extends TestCase
 
         /** @Then the JSON representation carries the array contents */
         self::assertSame('{"orderId":"ORDER-1","total":100}', $actual->toJson());
-    }
-
-    public function testFromEventWhenUuidWasReadBeforeThenItsTextIsWritten(): void
-    {
-        /** @Given a UUID */
-        $productId = Uuid::fromString('0190b9a4-7a2c-7000-8000-000000000001');
-
-        /** @And its bytes are already read */
-        $productId->getFields();
-
-        /** @When the payload is created from an event that has it */
-        $payload = SerializedPayload::fromEvent(event: new ProductReserved(quantity: 2, productId: $productId));
-
-        /** @Then the UUID is a text */
-        self::assertSame('{"quantity":2,"productId":"0190b9a4-7a2c-7000-8000-000000000001"}', $payload->toJson());
     }
 
     public function testFromWhenPayloadIsNotJsonThenTheMessageHidesItsContent(): void

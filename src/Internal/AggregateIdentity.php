@@ -6,9 +6,9 @@ namespace TinyBlocks\Outbox\Internal;
 
 use Stringable;
 use TinyBlocks\BuildingBlocks\Entity\Identity;
-use TinyBlocks\BuildingBlocks\Uuid;
 use TinyBlocks\Outbox\Exceptions\UnsupportedAggregateIdentity;
 use TinyBlocks\Outbox\Schema\IdentityColumn;
+use TinyBlocks\Uuid\Uuid;
 
 final readonly class AggregateIdentity
 {

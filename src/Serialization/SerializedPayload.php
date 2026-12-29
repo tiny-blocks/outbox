@@ -67,7 +67,7 @@ final readonly class SerializedPayload
      * inner value. A native date is written in seconds, and <code>PayloadSerializerReflection</code> can keep
      * its microseconds.</p>
      *
-     * <p>A UUID of <code>ramsey/uuid</code> is written as its text, and a <code>DateInterval</code> as an ISO 8601
+     * <p>A UUID of <code>tiny-blocks/uuid</code> is written as its text, and a <code>DateInterval</code> as an ISO 8601
      * duration, such as <code>P1DT2H</code>. An interval that depends on the day of the week, such as
      * <code>next Monday</code>, keeps its own text.</p>
      *

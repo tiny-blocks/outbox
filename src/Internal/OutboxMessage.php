@@ -13,9 +13,12 @@ use TinyBlocks\Outbox\Exceptions\DuplicateOutboxEvent;
 use TinyBlocks\Outbox\Schema\Columns;
 use TinyBlocks\Outbox\Schema\UniqueConstraint;
 use TinyBlocks\Outbox\Serialization\SerializedPayload;
+use TinyBlocks\Uuid\Version;
 
 final readonly class OutboxMessage
 {
+    private const int PARAMETERS = 8;
+
     private function __construct(
         private IdentityBinding $id,
         private EventRecord|IntegrationEventRecord $record,
@@ -45,30 +48,50 @@ final readonly class OutboxMessage
         );
     }
 
-    public function conflictOver(
+    public function bytes(): int
+    {
+        return strlen($this->payload->toJson());
+    }
+
+    public function bindTo(int $row, Statement $statement): void
+    {
+        $position = ($row * self::PARAMETERS);
+        $statement->bindValue(param: ($position + 1), value: $this->id->value, type: $this->id->type);
+        $statement->bindValue(param: ($position + 2), value: $this->aggregateId->value, type: $this->aggregateId->type);
+        $statement->bindValue(param: ($position + 3), value: $this->record->aggregateType);
+        $statement->bindValue(param: ($position + 4), value: $this->record->eventType->value);
+        $statement->bindValue(param: ($position + 5), value: $this->record->revision->value);
+        $statement->bindValue(param: ($position + 6), value: $this->record->aggregateVersion->value);
+        $statement->bindValue(param: ($position + 7), value: $this->payload->toJson());
+        $statement->bindValue(param: ($position + 8), value: $this->record->occurredAt->toIso8601());
+    }
+
+    public function follows(OutboxMessage $previous): bool
+    {
+        return $this->record->aggregateType === $previous->record->aggregateType
+            && $this->aggregateId->value === $previous->aggregateId->value
+            && $this->id->sortsAfter(other: $previous->id)
+            && $this->record->id->version() === Version::V7
+            && $previous->record->id->version() === Version::V7;
+    }
+
+    public function conflictUpTo(
+        OutboxMessage $last,
         UniqueConstraintViolationException $violation,
         UniqueConstraint $uniqueConstraint
     ): DuplicateAggregateVersion|DuplicateOutboxEvent {
         return $uniqueConstraint->isViolatedBy(exception: $violation)
-            ? DuplicateAggregateVersion::forRecord(
+            ? DuplicateAggregateVersion::forRecords(
                 previous: $violation,
                 aggregateId: $this->identity->value,
                 aggregateType: $this->record->aggregateType,
-                aggregateVersion: $this->record->aggregateVersion->value
+                firstAggregateVersion: $this->record->aggregateVersion->value,
+                lastAggregateVersion: $last->record->aggregateVersion->value
             )
-            : DuplicateOutboxEvent::forRecord(eventId: $this->record->id->toString(), previous: $violation);
-    }
-
-    public function insertThrough(Statement $statement): void
-    {
-        $statement->bindValue(param: 1, value: $this->id->value, type: $this->id->type);
-        $statement->bindValue(param: 2, value: $this->aggregateId->value, type: $this->aggregateId->type);
-        $statement->bindValue(param: 3, value: $this->record->aggregateType);
-        $statement->bindValue(param: 4, value: $this->record->eventType->value);
-        $statement->bindValue(param: 5, value: $this->record->revision->value);
-        $statement->bindValue(param: 6, value: $this->record->aggregateVersion->value);
-        $statement->bindValue(param: 7, value: $this->payload->toJson());
-        $statement->bindValue(param: 8, value: $this->record->occurredAt->toIso8601());
-        $statement->executeStatement();
+            : DuplicateOutboxEvent::forRecords(
+                previous: $violation,
+                firstEventId: $this->record->id->toString(),
+                lastEventId: $last->record->id->toString()
+            );
     }
 }

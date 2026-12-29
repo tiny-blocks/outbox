@@ -6,7 +6,7 @@ namespace Test\TinyBlocks\Outbox\Models;
 
 use TinyBlocks\BuildingBlocks\Entity\SingleIdentity;
 use TinyBlocks\BuildingBlocks\Entity\SingleIdentityBehavior;
-use TinyBlocks\BuildingBlocks\Uuid;
+use TinyBlocks\Uuid\Uuid;
 
 final readonly class PaymentId implements SingleIdentity
 {
