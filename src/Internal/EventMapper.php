@@ -5,8 +5,6 @@ declare(strict_types=1);
 namespace TinyBlocks\Outbox\Internal;
 
 use DateInterval;
-use Ramsey\Uuid\Uuid;
-use Ramsey\Uuid\UuidInterface;
 use TinyBlocks\Mapper\Codec;
 use TinyBlocks\Mapper\Mapper;
 use TinyBlocks\Mapper\Structured;
@@ -19,22 +17,14 @@ final readonly class EventMapper
 
     public static function from(Mapper $mapper): EventMapper
     {
-        $codecs = [
-            UuidInterface::class => Codec::from(
-                decode: Uuid::fromString(...),
-                encode: static fn(UuidInterface $uuid): string => $uuid->toString()
-            ),
-            DateInterval::class  => Codec::from(
-                decode: static fn(string $duration): DateInterval => new DateInterval(duration: $duration),
-                encode: static fn(DateInterval $interval): string => Duration::from(interval: $interval)->toText()
-            )
-        ];
-
-        foreach ($codecs as $type => $codec) {
-            $mapper = $mapper->hasMapping(type: $type) ? $mapper : $mapper->withMapping(type: $type, mapping: $codec);
+        if ($mapper->hasMapping(type: DateInterval::class)) {
+            return new EventMapper(mapper: $mapper);
         }
 
-        return new EventMapper(mapper: $mapper);
+        return new EventMapper(mapper: $mapper->withMapping(type: DateInterval::class, mapping: Codec::from(
+            decode: static fn(string $duration): DateInterval => new DateInterval(duration: $duration),
+            encode: static fn(DateInterval $interval): string => Duration::from(interval: $interval)->toText()
+        )));
     }
 
     public function forEvent(object $event): Mapper

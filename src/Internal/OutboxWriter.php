@@ -25,14 +25,16 @@ final readonly class OutboxWriter
             $messages[] = $this->messageFactory->messageOf(record: $record);
         }
 
-        if ($messages === []) {
-            return;
-        }
+        $statements = [];
 
-        $statement = OutboxStatement::preparedOn(connection: $this->connection, tableLayout: $this->tableLayout);
-
-        foreach ($messages as $message) {
-            $statement->insert(message: $message);
+        foreach (new OutboxBatches(messages: $messages) as $batch) {
+            $rows = $batch->rows();
+            $statements[$rows] ??= OutboxStatement::preparedOn(
+                rows: $rows,
+                connection: $this->connection,
+                tableLayout: $this->tableLayout
+            );
+            $statements[$rows]->insert(batch: $batch);
         }
     }
 

@@ -16,10 +16,15 @@ final readonly class OutboxStatement
     {
     }
 
-    public static function preparedOn(Connection $connection, TableLayout $tableLayout): OutboxStatement
+    public static function preparedOn(int $rows, Connection $connection, TableLayout $tableLayout): OutboxStatement
     {
         $columns = $tableLayout->columns;
-        $template = 'INSERT INTO %s (%s, %s, %s, %s, %s, %s, %s, %s) VALUES (?, ?, ?, ?, ?, ?, ?, %s)';
+        $template = 'INSERT INTO %s (%s, %s, %s, %s, %s, %s, %s, %s) VALUES %s';
+        $rowTemplate = '(?, ?, ?, ?, ?, ?, ?, %s)';
+        $row = sprintf(
+            $rowTemplate,
+            OccurredAtExpression::acceptedBy(platform: $connection->getDatabasePlatform())->value
+        );
 
         return new OutboxStatement(
             statement: $connection->prepare(
@@ -34,19 +39,19 @@ final readonly class OutboxStatement
                     $columns->aggregateVersion,
                     $columns->payload,
                     $columns->occurredAt,
-                    OccurredAtExpression::acceptedBy(platform: $connection->getDatabasePlatform())->value
+                    implode(', ', array_pad([], $rows, $row))
                 )
             ),
             uniqueConstraint: $tableLayout->uniqueConstraint
         );
     }
 
-    public function insert(OutboxMessage $message): void
+    public function insert(OutboxBatch $batch): void
     {
         try {
-            $message->insertThrough(statement: $this->statement);
+            $batch->insertThrough(statement: $this->statement);
         } catch (UniqueConstraintViolationException $violation) {
-            throw $message->conflictOver(violation: $violation, uniqueConstraint: $this->uniqueConstraint);
+            throw $batch->conflictOver(violation: $violation, uniqueConstraint: $this->uniqueConstraint);
         }
     }
 }

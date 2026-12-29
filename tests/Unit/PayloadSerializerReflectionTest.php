@@ -7,10 +7,6 @@ namespace Test\TinyBlocks\Outbox\Unit;
 use DateInterval;
 use DateTimeImmutable;
 use PHPUnit\Framework\TestCase;
-use Ramsey\Uuid\Rfc4122\UuidV4;
-use Ramsey\Uuid\Uuid;
-use Ramsey\Uuid\UuidInterface;
-use Stringable;
 use Test\TinyBlocks\Outbox\Models\EventRecordFactory;
 use Test\TinyBlocks\Outbox\Models\OrderPlaced;
 use Test\TinyBlocks\Outbox\Models\ParcelNoted;
@@ -27,6 +23,9 @@ use TinyBlocks\Outbox\Exceptions\InvalidPayloadJson;
 use TinyBlocks\Outbox\Serialization\PayloadSerializerReflection;
 use TinyBlocks\Time\Instant;
 use TinyBlocks\Time\Period;
+use TinyBlocks\Uuid\AnyUuid;
+use TinyBlocks\Uuid\Uuid;
+use TinyBlocks\Uuid\UuidV4;
 
 final class PayloadSerializerReflectionTest extends TestCase
 {
@@ -54,7 +53,7 @@ final class PayloadSerializerReflectionTest extends TestCase
             eventRecord: EventRecordFactory::create(event: new OrderPlaced(), aggregateType: 'Order'),
             integrationEvent: new ParcelReceived(
                 note: null,
-                parcelId: Uuid::fromString('0190b9a4-7a2c-7000-8000-000000000001'),
+                parcelId: AnyUuid::fromString(value: '0190b9a4-7a2c-7000-8000-000000000001'),
                 receivedAt: new DateTimeImmutable('2026-02-13T08:49:44.931408+00:00'),
                 storageLimit: new DateInterval('P15D')
             )
@@ -81,7 +80,7 @@ final class PayloadSerializerReflectionTest extends TestCase
             eventRecord: EventRecordFactory::create(event: new OrderPlaced(), aggregateType: 'Order'),
             integrationEvent: new ParcelReceived(
                 note: null,
-                parcelId: Uuid::fromString('0190b9a4-7a2c-7000-8000-000000000001'),
+                parcelId: AnyUuid::fromString(value: '0190b9a4-7a2c-7000-8000-000000000001'),
                 receivedAt: new DateTimeImmutable('2026-02-13T08:49:44.931408+00:00'),
                 storageLimit: new DateInterval('P15D')
             )
@@ -113,7 +112,7 @@ final class PayloadSerializerReflectionTest extends TestCase
             eventRecord: EventRecordFactory::create(event: new OrderPlaced(), aggregateType: 'Order'),
             integrationEvent: new ParcelReceived(
                 note: null,
-                parcelId: Uuid::fromString('0190b9a4-7a2c-7000-8000-000000000001'),
+                parcelId: AnyUuid::fromString(value: '0190b9a4-7a2c-7000-8000-000000000001'),
                 receivedAt: new DateTimeImmutable('2026-02-13T08:49:44.931408+00:00'),
                 storageLimit: new DateInterval('P15D')
             )
@@ -146,16 +145,16 @@ final class PayloadSerializerReflectionTest extends TestCase
             eventRecord: EventRecordFactory::create(event: new OrderPlaced(), aggregateType: 'Order'),
             integrationEvent: new ParcelReceived(
                 note: null,
-                parcelId: Uuid::fromString('0190b9a4-7a2c-7000-8000-000000000001'),
+                parcelId: AnyUuid::fromString(value: '0190b9a4-7a2c-7000-8000-000000000001'),
                 receivedAt: new DateTimeImmutable('2026-02-13T08:49:44.931408+00:00'),
                 storageLimit: new DateInterval('P15D')
             )
         );
 
         /** @And a mapper that writes a UUID as a URN */
-        $mapper = Mapper::create()->withMapping(type: UuidInterface::class, mapping: Codec::from(
-            decode: Uuid::fromString(...),
-            encode: static fn(UuidInterface $uuid): string => $uuid->getUrn()
+        $mapper = Mapper::create()->withMapping(type: Uuid::class, mapping: Codec::from(
+            decode: AnyUuid::fromString(...),
+            encode: static fn(Uuid $uuid): string => sprintf('urn:uuid:%s', $uuid->toString())
         ));
 
         /** @When the event is serialized with that mapper */
@@ -175,7 +174,7 @@ final class PayloadSerializerReflectionTest extends TestCase
             eventRecord: EventRecordFactory::create(event: new OrderPlaced(), aggregateType: 'Order'),
             integrationEvent: new ParcelReceived(
                 note: null,
-                parcelId: Uuid::fromString('0190b9a4-7a2c-7000-8000-000000000001'),
+                parcelId: AnyUuid::fromString(value: '0190b9a4-7a2c-7000-8000-000000000001'),
                 receivedAt: new DateTimeImmutable('2026-02-13T08:49:44.931408+00:00'),
                 storageLimit: new DateInterval('P15D')
             )
@@ -281,7 +280,7 @@ final class PayloadSerializerReflectionTest extends TestCase
             eventRecord: EventRecordFactory::create(event: new OrderPlaced(), aggregateType: 'Order'),
             integrationEvent: new ParcelReceived(
                 note: null,
-                parcelId: Uuid::fromString('0190b9a4-7a2c-7000-8000-000000000001'),
+                parcelId: AnyUuid::fromString(value: '0190b9a4-7a2c-7000-8000-000000000001'),
                 receivedAt: new DateTimeImmutable('2026-02-13T08:49:44.931408+00:00'),
                 storageLimit: new DateInterval('P15D')
             )
@@ -289,7 +288,7 @@ final class PayloadSerializerReflectionTest extends TestCase
 
         /** @And a mapper that knows only the UUID of version 4 */
         $mapper = Mapper::create()->withMapping(
-            type: UuidInterface::class,
+            type: Uuid::class,
             mapping: Subtype::from(cases: ['random' => UuidV4::class], field: 'version', default: null)
         );
 
@@ -298,32 +297,6 @@ final class PayloadSerializerReflectionTest extends TestCase
 
         /** @When the event is serialized with that mapper */
         new PayloadSerializerReflection()->withMapper(mapper: $mapper)->serialize(record: $record);
-    }
-
-    public function testSerializeWhenMapperHasACodecForAParentOfTheUuidThenItIsUsed(): void
-    {
-        /** @Given an integration event with a UUID, an interval, a date and a null */
-        $record = IntegrationEventRecord::from(
-            eventRecord: EventRecordFactory::create(event: new OrderPlaced(), aggregateType: 'Order'),
-            integrationEvent: new ParcelReceived(
-                note: null,
-                parcelId: Uuid::fromString('0190b9a4-7a2c-7000-8000-000000000001'),
-                receivedAt: new DateTimeImmutable('2026-02-13T08:49:44.931408+00:00'),
-                storageLimit: new DateInterval('P15D')
-            )
-        );
-
-        /** @And a mapper that writes in uppercase every object with a text form */
-        $mapper = Mapper::create()->withMapping(type: Stringable::class, mapping: Codec::from(
-            decode: Uuid::fromString(...),
-            encode: static fn(Stringable $text): string => strtoupper($text->__toString())
-        ));
-
-        /** @When the event is serialized with that mapper */
-        $payload = new PayloadSerializerReflection()->withMapper(mapper: $mapper)->serialize(record: $record);
-
-        /** @Then the UUID is in uppercase */
-        self::assertStringContainsString('"0190B9A4-7A2C-7000-8000-000000000001"', $payload->toJson());
     }
 
     public function testSerializeWhenMapperHasACodecForTheEventThenItIsStillAnObject(): void

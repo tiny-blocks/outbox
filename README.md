@@ -12,6 +12,7 @@
     + [Writing](#writing)
         - [DoctrineOutboxRepository](#doctrineoutboxrepository)
         - [push](#push)
+        - [InMemoryOutboxRepository](#inmemoryoutboxrepository)
     + [Publishing integration events](#publishing-integration-events)
         - [Events with a translator](#events-with-a-translator)
         - [Events without a translator](#events-without-a-translator)
@@ -69,16 +70,16 @@ use TinyBlocks\BuildingBlocks\Entity\SingleIdentityBehavior;
 use TinyBlocks\BuildingBlocks\Event\DomainEvent;
 use TinyBlocks\BuildingBlocks\Event\DomainEventBehavior;
 use TinyBlocks\BuildingBlocks\Event\IntegrationEventTranslators;
-use TinyBlocks\BuildingBlocks\Uuid;
 use TinyBlocks\Outbox\DoctrineOutboxRepository;
 use TinyBlocks\Outbox\Serialization\PayloadSerializerReflection;
 use TinyBlocks\Outbox\Serialization\PayloadSerializers;
+use TinyBlocks\Uuid\UuidV7;
 
 final readonly class OrderId implements SingleIdentity
 {
     use SingleIdentityBehavior;
 
-    public function __construct(public Uuid $value)
+    public function __construct(public UuidV7 $value)
     {
     }
 }
@@ -126,7 +127,7 @@ $serializers = PayloadSerializers::createFrom(elements: [new PayloadSerializerRe
 $translators = IntegrationEventTranslators::createFromEmpty();
 $outbox = new DoctrineOutboxRepository(connection: $connection, serializers: $serializers, translators: $translators);
 
-$order = Order::place(id: new OrderId(value: Uuid::generateV7()), item: 'book');
+$order = Order::place(id: new OrderId(value: UuidV7::generate()), item: 'book');
 
 # transactional() commits at the end, and rolls back when an exception is thrown.
 $connection->transactional(static function () use ($order, $outbox): void {
@@ -232,11 +233,12 @@ In your classes, depend on the interface `TinyBlocks\Outbox\OutboxRepository`, w
 
 #### push
 
-Writes one row for each event. The library opens no transaction, because the events must be committed or lost together
+Writes one row for each event, in the order of the records. Consecutive events of one aggregate share an insert of up to
+100 rows and 1 MiB of payload. The library opens no transaction, because the events must be committed or lost together
 with the state of the aggregate. It also does not retry.
 
 ```php
-$order = Order::place(id: new OrderId(value: Uuid::generateV7()), item: 'pen');
+$order = Order::place(id: new OrderId(value: UuidV7::generate()), item: 'pen');
 $connection->transactional(static fn() => $outbox->push(records: $order->pullEvents()));
 ```
 
@@ -257,6 +259,24 @@ it. It raises these exceptions of `TinyBlocks\Outbox\Exceptions`, except `Invali
 
 Other database errors, such as a deadlock or a lost connection, are the exceptions of Doctrine DBAL. To retry after one
 of them, run the whole transaction again, from the loading of the aggregate.
+
+**The two duplicate exceptions name the events of the refused insert, and not the repeated one.** With several events,
+the message has the first and the last version, or the first and the last `id`, and `$aggregateVersion` is the first
+version. The previous exception has the message of the database, which may cut the repeated value short.
+
+#### InMemoryOutboxRepository
+
+`TinyBlocks\Outbox\InMemoryOutboxRepository` keeps the records in memory, for your tests. `records` returns them in the
+order they were received.
+
+```php
+$inMemory = InMemoryOutboxRepository::create();
+$inMemory->push(records: Order::place(id: new OrderId(value: UuidV7::generate()), item: 'ink')->pullEvents());
+$inMemory->records()->count(); # 1
+```
+
+It requires no transaction, accepts a repeated version, and neither translates nor serializes. Test on a database what
+reaches the table.
 
 ### Publishing integration events
 
@@ -361,17 +381,17 @@ SerializedPayload::fromEvent(event: $event)->toJson();
 # {"plan":"annual","customerId":"cus-1","registeredAt":"2026-02-13T08:49:44+00:00"}
 ```
 
-| Property                                 | In the payload                                                                                                                                   |
-|------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------|
-| Scalar or `null`                         | Its value.                                                                                                                                       |
-| Array or collection                      | A list, or an object when the keys are not a sequence from zero.                                                                                 |
-| Backed enum, pure enum                   | Its value, or its name.                                                                                                                          |
-| `DateTimeInterface`                      | ISO 8601 text, in seconds.                                                                                                                       |
-| `Utc` of building-blocks                 | ISO 8601 text, with microseconds.                                                                                                                |
-| UUID of `ramsey/uuid`                    | Its text.                                                                                                                                        |
-| `DateInterval`                           | ISO 8601 duration, such as `P1DT2H`.                                                                                                             |
-| Value object with one property           | That value. A collection, a `ramsey/uuid`, a `DateInterval`, a `DateTimeZone`, a URI, or an object with several properties stays under its name. |
-| Value object with two or more properties | An object keyed by property name.                                                                                                                |
+| Property                                 | In the payload                                                                                                                                                        |
+|------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Scalar or `null`                         | Its value.                                                                                                                                                            |
+| Array or collection                      | A list, or an object when the keys are not a sequence from zero.                                                                                                      |
+| Backed enum, pure enum                   | Its value, or its name.                                                                                                                                               |
+| `DateTimeInterface`                      | ISO 8601 text, in seconds.                                                                                                                                            |
+| `Utc` of building-blocks                 | ISO 8601 text, with microseconds.                                                                                                                                     |
+| UUID of `tiny-blocks/uuid`               | Its text.                                                                                                                                                             |
+| `DateInterval`                           | ISO 8601 duration, such as `P1DT2H`.                                                                                                                                  |
+| Value object with one property           | That value. A collection, a UUID typed as the `Uuid` interface, a `DateInterval`, a `DateTimeZone`, a URI, or an object with several properties stays under its name. |
+| Value object with two or more properties | An object keyed by property name.                                                                                                                                     |
 
 To write a list after elements were removed from a collection, put its `discardingKeys()` in the event, a method of
 `tiny-blocks/collection` 2.8.
@@ -644,6 +664,9 @@ COMMIT;
 
 On MySQL and MariaDB keep `READ COMMITTED`, or each `push` waits until the relay commits. On PostgreSQL leave out both
 `SET` lines, because that level is the default and a `TIMESTAMPTZ` is read with its offset.
+
+Keep both columns in the `ORDER BY`. On MySQL and MariaDB the rows of one insert have the same `created_at`, and the
+`id` gives their order.
 
 #### Choosing what to publish
 
