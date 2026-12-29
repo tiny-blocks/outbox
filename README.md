@@ -2,6 +2,8 @@
 
 [![License](https://img.shields.io/badge/license-MIT-green)](https://github.com/tiny-blocks/outbox/blob/main/LICENSE)
 
+Documentation: [tiny-blocks.github.io/outbox](https://tiny-blocks.github.io/outbox/)
+
 * [Overview](#overview)
 * [Installation](#installation)
 * [How to use](#how-to-use)
