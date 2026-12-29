@@ -16,6 +16,7 @@ use TinyBlocks\Time\Duration;
 final readonly class MariaDatabase
 {
     private const int PORT = 3306;
+    private const string ROOT_PASSWORD = 'root';
 
     private function __construct(
         private string $host,
@@ -33,7 +34,7 @@ final readonly class MariaDatabase
         return new MariaDatabase(
             host: sprintf($template, gethostname()),
             network: EnvironmentVariable::from(name: 'TEST_NETWORK')->toString(),
-            database: EnvironmentVariable::from(name: 'DATABASE_NAME')->toString(),
+            database: TestDatabaseName::ofThisProcess(),
             password: EnvironmentVariable::from(name: 'DATABASE_PASSWORD')->toString(),
             username: EnvironmentVariable::from(name: 'DATABASE_USER')->toString()
         );
@@ -59,8 +60,10 @@ final readonly class MariaDatabase
                 ->withEnvironmentVariable(key: 'MARIADB_USER', value: $this->username)
                 ->withEnvironmentVariable(key: 'MARIADB_DATABASE', value: $this->database)
                 ->withEnvironmentVariable(key: 'MARIADB_PASSWORD', value: $this->password)
-                ->withEnvironmentVariable(key: 'MARIADB_ROOT_PASSWORD', value: 'root')
+                ->withEnvironmentVariable(key: 'MARIADB_ROOT_PASSWORD', value: self::ROOT_PASSWORD)
                 ->runIfNotExists();
+
+            $this->createDatabase();
         }
     }
 
@@ -74,5 +77,21 @@ final readonly class MariaDatabase
             'dbname'   => $this->database,
             'password' => $this->password
         ]);
+    }
+
+    private function createDatabase(): void
+    {
+        $administration = DriverManager::getConnection(params: [
+            'host'     => $this->host,
+            'port'     => self::PORT,
+            'user'     => 'root',
+            'driver'   => 'pdo_mysql',
+            'password' => self::ROOT_PASSWORD
+        ]);
+        $createTemplate = 'CREATE DATABASE IF NOT EXISTS %s';
+        $grantTemplate = "GRANT ALL ON %s.* TO '%s'@'%%'";
+
+        $administration->executeStatement(sprintf($createTemplate, $this->database));
+        $administration->executeStatement(sprintf($grantTemplate, $this->database, $this->username));
     }
 }

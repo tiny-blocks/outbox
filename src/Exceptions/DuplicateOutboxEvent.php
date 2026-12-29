@@ -31,7 +31,7 @@ final class DuplicateOutboxEvent extends RuntimeException
     ): DuplicateOutboxEvent {
         $template = 'Event with id <%s> already exists in outbox.';
 
-        $id = $eventId instanceof Uuid ? $eventId->toString() : (string)$eventId;
+        $id = $eventId instanceof Uuid ? $eventId->toString() : $eventId;
 
         return new DuplicateOutboxEvent(message: sprintf($template, $id), previous: $previous);
     }

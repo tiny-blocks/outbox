@@ -2,8 +2,6 @@
 
 [![License](https://img.shields.io/badge/license-MIT-green)](https://github.com/tiny-blocks/outbox/blob/main/LICENSE)
 
-Documentation: [tiny-blocks.github.io/outbox](https://tiny-blocks.github.io/outbox/)
-
 * [Overview](#overview)
 * [Installation](#installation)
 * [How to use](#how-to-use)
@@ -36,6 +34,13 @@ Documentation: [tiny-blocks.github.io/outbox](https://tiny-blocks.github.io/outb
         - [Choosing what to publish](#choosing-what-to-publish)
         - [Order and duplicates](#order-and-duplicates)
         - [Removing old rows](#removing-old-rows)
+    + [Receiving events](#receiving-events)
+        - [Creating the inbox table](#creating-the-inbox-table)
+        - [DoctrineInboxRepository](#doctrineinboxrepository)
+        - [register](#register)
+        - [InboxTableLayout](#inboxtablelayout)
+        - [InMemoryInboxRepository](#inmemoryinboxrepository)
+        - [Removing old events](#removing-old-events)
 * [FAQ](#faq)
 * [License](#license)
 * [Contributing](#contributing)
@@ -46,8 +51,12 @@ Saving an aggregate and publishing its events are two separate writes, and a fai
 Outbox implements the Transactional Outbox pattern: it writes the events to a table of the same database, in the same
 transaction as the aggregate, through Doctrine DBAL.
 
-It only writes. A separate process, the relay, reads the table and publishes the events, and you provide it. The
+It does not publish. A separate process, the relay, reads the table and publishes the events, and you provide it. The
 aggregates and the events come from [tiny-blocks/building-blocks](https://github.com/tiny-blocks/building-blocks).
+
+On the side of the consumer, the [inbox](#receiving-events) makes an event that arrives twice take effect only once.
+
+Documentation: [tiny-blocks.github.io/outbox](https://tiny-blocks.github.io/outbox/)
 
 ## Installation
 
@@ -678,7 +687,7 @@ publish, and mark the other rows as relayed. A relay that publishes every row tu
 #### Order and duplicates
 
 A relay that stops before its commit publishes the batch again. Consumers have to ignore an `id` that they already
-processed.
+processed, as the [inbox](#receiving-events) does.
 
 Only the events of one aggregate have an order, given by `aggregate_version`. Several relays can publish them out of
 order. Use a single relay, divide the aggregates among the relays by a hash of `aggregate_id`, or make the consumers
@@ -689,6 +698,144 @@ check the version.
 Delete the rows by `relayed_at`, some time after they were published. The unique constraint protects only the versions
 that are still in the table. **Keep the version of the aggregate in its own table.** Computed from this one, it starts
 again at 0 when the rows are deleted, and a consumer that checks the version ignores the new events.
+
+### Receiving events
+
+A broker may deliver an event more than once. The inbox registers each event in the same transaction as its effect, and
+refuses the ones that are already there.
+
+#### Creating the inbox table
+
+On MySQL and MariaDB:
+
+```sql
+CREATE TABLE inbox_events
+(
+    event_id     BINARY(16)   NOT NULL,
+    producer     VARCHAR(64)  NOT NULL,
+    event_type   VARCHAR(255) NOT NULL,
+    processed_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    PRIMARY KEY (event_id, producer),
+    INDEX idx_inbox_events_processed_at (processed_at)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_bin;
+```
+
+On PostgreSQL:
+
+```sql
+CREATE TABLE inbox_events
+(
+    event_id     UUID           NOT NULL,
+    producer     VARCHAR(64)    NOT NULL,
+    event_type   VARCHAR(255)   NOT NULL,
+    processed_at TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (event_id, producer)
+);
+CREATE INDEX idx_inbox_events_processed_at ON inbox_events (processed_at);
+```
+
+* **The primary key is what refuses a repeated event.** Without it, every delivery takes effect.
+* A `UUID` column receives text, so set the identifier to `STRING`, as shown in [InboxTableLayout](#inboxtablelayout).
+* Two consumers that react to the same event in one database need a table each, or only the first one takes effect.
+
+#### DoctrineInboxRepository
+
+Registers the events through a connection of Doctrine DBAL. Give it the same connection that writes the effect.
+
+| Parameter     | Content                                                                             |
+|---------------|-------------------------------------------------------------------------------------|
+| `connection`  | The Doctrine DBAL connection.                                                       |
+| `tableLayout` | The [names in your table](#inboxtablelayout). Omit it when they are the ones above. |
+
+In your classes, depend on the interface `TinyBlocks\Outbox\InboxRepository`, which declares only `register`.
+
+#### register
+
+Call it before the effect, and let the exception end the transaction. A repeated event needs no more work, so confirm it
+to the broker.
+
+```php
+<?php
+
+declare(strict_types=1);
+
+use TinyBlocks\Outbox\DoctrineInboxRepository;
+use TinyBlocks\Outbox\Exceptions\EventAlreadyProcessed;
+
+$inbox = new DoctrineInboxRepository(connection: $connection);
+$eventId = '018f8e94-1c2a-7c3d-9b4e-5f6a7b8c9d0e';
+
+try {
+    $connection->transactional(static function () use ($inbox, $eventId): void {
+        $inbox->register(eventId: $eventId, producer: 'orders', eventType: 'OrderPlaced');
+        # Write the effect of the event here, through the same connection.
+    });
+} catch (EventAlreadyProcessed $exception) {
+    $exception->eventId;  # 018f8e94-1c2a-7c3d-9b4e-5f6a7b8c9d0e
+    $exception->producer; # orders
+}
+
+# Confirm the event to the broker here.
+```
+
+When two processes receive the same event at the same time, the second one waits for the transaction of the first. **An
+effect outside the database, such as an email, is not undone by a rollback.** Write it to the outbox, and let the relay
+send it.
+
+It raises these exceptions of `TinyBlocks\Outbox\Exceptions`:
+
+| Raises                           | When                                                                             |
+|----------------------------------|----------------------------------------------------------------------------------|
+| `EventAlreadyProcessed`          | The event is already in the table.                                               |
+| `InboxRequiresActiveTransaction` | There is no open transaction.                                                    |
+| `IdentityIsNotUuid`              | The identifier is not a UUID, and its [column](#identitycolumntype) is `BINARY`. |
+
+#### InboxTableLayout
+
+The names in your table, when they are not the default ones. Each method returns a copy.
+
+```php
+<?php
+
+declare(strict_types=1);
+
+use TinyBlocks\Outbox\DoctrineInboxRepository;
+use TinyBlocks\Outbox\Schema\IdentityColumnType;
+use TinyBlocks\Outbox\Schema\InboxTableLayout;
+
+$tableLayout = InboxTableLayout::default()
+    ->withEventId(name: 'message_id', type: IdentityColumnType::STRING)
+    ->withTableName(tableName: 'received_messages');
+
+$inbox = new DoctrineInboxRepository(connection: $connection, tableLayout: $tableLayout);
+```
+
+| Method          | Default                                         |
+|-----------------|-------------------------------------------------|
+| `withEventId`   | `event_id`, as [`BINARY`](#identitycolumntype). |
+| `withProducer`  | `producer`                                      |
+| `withEventType` | `event_type`                                    |
+| `withTableName` | `inbox_events`                                  |
+
+Use `STRING` when the producer gives identifiers that are not UUIDs, with a text column such as `VARCHAR(120)`.
+
+#### InMemoryInboxRepository
+
+`TinyBlocks\Outbox\InMemoryInboxRepository` keeps the events in memory, for your tests. It refuses a repeated event, and
+requires no transaction.
+
+```php
+$inMemory = InMemoryInboxRepository::create();
+$inMemory->register(eventId: 'evt_1', producer: 'orders', eventType: 'OrderPlaced');
+$inMemory->register(eventId: 'evt_1', producer: 'orders', eventType: 'OrderPlaced'); # EventAlreadyProcessed
+```
+
+#### Removing old events
+
+Delete the rows by `processed_at`. Keep them for longer than the broker can take to deliver an event again, because an
+event that is no longer in the table takes effect once more.
 
 ## FAQ
 

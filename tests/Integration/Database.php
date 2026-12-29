@@ -28,14 +28,13 @@ final readonly class Database
     {
         $template = 'outbox-test-db-%s';
         $network = EnvironmentVariable::from(name: 'TEST_NETWORK')->toString();
-        $database = EnvironmentVariable::from(name: 'DATABASE_NAME')->toString();
         $username = EnvironmentVariable::from(name: 'DATABASE_USER')->toString();
         $password = EnvironmentVariable::from(name: 'DATABASE_PASSWORD')->toString();
 
         return new Database(
             host: sprintf($template, gethostname()),
             network: $network,
-            database: $database,
+            database: TestDatabaseName::ofThisProcess(),
             password: $password,
             username: $username
         );
