@@ -63,7 +63,7 @@ final readonly class PayloadSerializerReflection implements PayloadSerializer
     /**
      * Returns a copy of the PayloadSerializerReflection that writes native dates with their microseconds.
      *
-     * <p>By default a <code>DateTimeInterface</code> property is written in seconds, such as
+     * <p>By default, a <code>DateTimeInterface</code> property is written in seconds, such as
      * <code>2026-02-13T08:49:44+00:00</code>. The copy writes
      * <code>2026-02-13T08:49:44.931408+00:00</code>, so make sure the consumers read that format. The same goes for
      * the <code>Instant</code> and the <code>Period</code> of <code>tiny-blocks/time</code>.</p>
