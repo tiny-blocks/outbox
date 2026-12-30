@@ -1838,7 +1838,7 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
         );
     }
 
-    #[DataProvider('groupsOfRecords')]
+    #[DataProvider('groupsOfRecordsDataProvider')]
     public function testPushWhenRecordsAreGroupedThenEachInsertIsPreparedOnceForItsSize(
         array $records,
         Columns $columns,
@@ -2380,7 +2380,7 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
         $repository->push(records: $records);
     }
 
-    public static function groupsOfRecords(): array
+    public static function groupsOfRecordsDataProvider(): array
     {
         $default = Columns::default();
         $orderId = '018f8e94-1c2a-7c3d-9b4e-5f6a7b8c9d0e';
