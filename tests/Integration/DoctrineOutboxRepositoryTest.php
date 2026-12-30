@@ -2406,28 +2406,28 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
         );
 
         return [
-            'as many as fit in one insert'  => [array_map($orderPlaced, range(1, 100)), $default, 1, 1],
-            'one more than fits'            => [array_map($orderPlaced, range(1, 101)), $default, 2, 2],
-            'twice as many and one more'    => [array_map($orderPlaced, range(1, 201)), $default, 2, 3],
-            'payloads that fit'             => [
+            'as many as fit in one insert'      => [array_map($orderPlaced, range(1, 100)), $default, 1, 1],
+            'one more than fits'                => [array_map($orderPlaced, range(1, 101)), $default, 2, 2],
+            'twice as many and one more'        => [array_map($orderPlaced, range(1, 201)), $default, 2, 3],
+            'payloads that fit'                 => [
                 [$inventoryReserved(524_288), $inventoryReserved(500_000), $inventoryReserved(24_288)],
                 $default,
                 1,
                 1
             ],
-            'payloads one byte too large'   => [
+            'payloads one byte too large'       => [
                 [$inventoryReserved(524_288), $inventoryReserved(500_000), $inventoryReserved(24_289)],
                 $default,
                 2,
                 2
             ],
-            'another aggregate type'        => [
+            'another aggregate type'            => [
                 [$orderPlaced(1), $inventoryReserved(100)],
                 $default,
                 1,
                 2
             ],
-            'random id after another'       => [
+            'random id after another'           => [
                 [
                     $orderPlacedWithId('018f8e94-1c2a-7000-8000-000000000001'),
                     $orderPlacedWithId('550e8400-e29b-41d4-a716-446655440000')
@@ -2436,7 +2436,7 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
                 1,
                 2
             ],
-            'random id before another'      => [
+            'random id before another'          => [
                 [
                     $orderPlacedWithId('00000000-e29b-41d4-a716-446655440000'),
                     $orderPlacedWithId('018f8e94-1c2a-7000-8000-000000000001')
@@ -2445,8 +2445,35 @@ final class DoctrineOutboxRepositoryTest extends IntegrationTestCase
                 1,
                 2
             ],
-            'repeated id'                   => [array_fill(0, 2, $orderPlaced(1)), $default, 1, 2],
-            'custom column of the event id' => [
+            'version 6 ids in order'            => [
+                [
+                    $orderPlacedWithId('1f0a1b2c-3d4e-6000-8000-000000000001'),
+                    $orderPlacedWithId('1f0a1b2c-3d4e-6000-8000-000000000002')
+                ],
+                $default,
+                1,
+                1
+            ],
+            'id without version after another'  => [
+                [
+                    $orderPlacedWithId('018f8e94-1c2a-7000-8000-000000000001'),
+                    $orderPlacedWithId('ffffffff-ffff-ffff-ffff-ffffffffffff')
+                ],
+                $default,
+                1,
+                2
+            ],
+            'id without version before another' => [
+                [
+                    $orderPlacedWithId('00000000-0000-0000-0000-000000000000'),
+                    $orderPlacedWithId('018f8e94-1c2a-7000-8000-000000000001')
+                ],
+                $default,
+                1,
+                2
+            ],
+            'repeated id'                       => [array_fill(0, 2, $orderPlaced(1)), $default, 1, 2],
+            'custom column of the event id'     => [
                 array_map($orderPlaced, range(1, 2)),
                 Columns::from(
                     id: new JsonIdentityColumn(name: 'id'),

@@ -25,6 +25,11 @@ final readonly class IdentityBinding
         );
     }
 
+    public function equals(IdentityBinding $other): bool
+    {
+        return $this->value === $other->value;
+    }
+
     public function sortsAfter(IdentityBinding $other): bool
     {
         return $this->column instanceof BuiltInIdentityColumn && strcmp($this->value, $other->value) > 0;

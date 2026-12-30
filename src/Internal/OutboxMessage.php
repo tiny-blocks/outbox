@@ -13,7 +13,6 @@ use TinyBlocks\Outbox\Exceptions\DuplicateOutboxEvent;
 use TinyBlocks\Outbox\Schema\Columns;
 use TinyBlocks\Outbox\Schema\UniqueConstraint;
 use TinyBlocks\Outbox\Serialization\SerializedPayload;
-use TinyBlocks\Uuid\Version;
 
 final readonly class OutboxMessage
 {
@@ -69,10 +68,10 @@ final readonly class OutboxMessage
     public function follows(OutboxMessage $previous): bool
     {
         return $this->record->aggregateType === $previous->record->aggregateType
-            && $this->aggregateId->value === $previous->aggregateId->value
+            && $this->aggregateId->equals(other: $previous->aggregateId)
             && $this->id->sortsAfter(other: $previous->id)
-            && $this->record->id->version() === Version::V7
-            && $previous->record->id->version() === Version::V7;
+            && $this->record->id->version()?->isTimeOrdered()
+            && $previous->record->id->version()?->isTimeOrdered();
     }
 
     public function conflictUpTo(

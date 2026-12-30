@@ -33,22 +33,22 @@
     },
     "require": {
         "php": "^8.5",
-        "doctrine/dbal": "^4.5",
-        "tiny-blocks/building-blocks": "^8.0",
-        "tiny-blocks/collection": "^2.8",
-        "tiny-blocks/mapper": "^3.5",
-        "tiny-blocks/uuid": "^1.0"
+        "doctrine/dbal": "^4.6",
+        "tiny-blocks/building-blocks": "^8.1",
+        "tiny-blocks/collection": "^2.10",
+        "tiny-blocks/mapper": "^3.6",
+        "tiny-blocks/uuid": "^1.1"
     },
     "require-dev": {
-        "ergebnis/composer-normalize": "^2.54",
+        "ergebnis/composer-normalize": "^2.59",
         "infection/infection": "^0.35",
         "phpstan/phpstan": "^2.4",
-        "phpunit/phpunit": "^13.4",
-        "slevomat/coding-standard": "^8.31",
+        "phpunit/phpunit": "^13.5",
+        "slevomat/coding-standard": "^8.32",
         "squizlabs/php_codesniffer": "^4.0",
         "tiny-blocks/docker-container": "^7.0",
-        "tiny-blocks/environment-variable": "^3.0",
-        "tiny-blocks/time": "^2.11"
+        "tiny-blocks/environment-variable": "^3.1",
+        "tiny-blocks/time": "^2.12"
     },
     "minimum-stability": "stable",
     "prefer-stable": true,
