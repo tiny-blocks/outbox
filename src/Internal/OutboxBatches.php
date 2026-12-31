@@ -7,21 +7,12 @@ namespace TinyBlocks\Outbox\Internal;
 use Generator;
 use IteratorAggregate;
 
-/**
- * @implements IteratorAggregate<int, OutboxBatch>
- */
 final readonly class OutboxBatches implements IteratorAggregate
 {
-    /**
-     * @param list<OutboxMessage> $messages
-     */
     public function __construct(private array $messages)
     {
     }
 
-    /**
-     * @return Generator<int, OutboxBatch>
-     */
     public function getIterator(): Generator
     {
         $messages = $this->messages;

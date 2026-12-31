@@ -15,9 +15,6 @@ final readonly class OutboxBatch
     private const int MAXIMUM_ROWS = 100;
     private const int MAXIMUM_BYTES = 1_048_576;
 
-    /**
-     * @param non-empty-list<OutboxMessage> $messages
-     */
     private function __construct(private OutboxMessage $last, private int $bytes, private array $messages)
     {
     }

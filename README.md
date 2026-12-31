@@ -218,8 +218,8 @@ CREATE TABLE outbox_events
 );
 ```
 
-A `UUID` column receives text, so set both identities to `STRING`, as shown in [Columns](#columns). To keep the default
-`BINARY`, declare both columns as `BYTEA`.
+For the `UUID` columns set both identities to `STRING`, as shown in [Columns](#columns). The default `BINARY` fails
+there when the connection emulates the prepared statements. To keep it, declare both columns as `BYTEA`.
 
 Keep the default of `created_at`, because the relay reads the rows in that order. `CURRENT_TIMESTAMP` would be the start
 of the transaction.
@@ -402,10 +402,20 @@ With these `serializers` in the repository, the payload is `{"product": {"name":
 
 Returns whether the serializer handles a record.
 
+```php
+$placed = Order::place(id: new OrderId(value: UuidV7::generate()), item: 'book')->peekEvents()->first();
+$received = IntegrationEventRecord::from(eventRecord: $placed, integrationEvent: new PurchaseReceived(product: 'book'));
+new PurchaseReceivedSerializer()->supports(record: $received); # true
+```
+
 #### PayloadSerializer::serialize
 
 Returns the payload of a record, as a [SerializedPayload](#serializedpayload). It is called only for a record that
 `supports` accepted.
+
+```php
+new PurchaseReceivedSerializer()->serialize(record: $received)->toJson(); # {"product":{"name":"book"},"position":1}
+```
 
 ### PayloadSerializerReflection
 
@@ -463,6 +473,11 @@ last. Events without a translator never reach the serializers.
 #### PayloadSerializers::findFor
 
 Returns the first serializer that supports the record, or `null` when there is none. The repository calls it for you.
+
+```php
+$serializers->findFor(record: $received) instanceof PayloadSerializerReflection; # true
+PayloadSerializers::createFromEmpty()->findFor(record: $received);               # null
+```
 
 ### SerializedPayload
 
@@ -549,6 +564,10 @@ SerializedPayload::from(payload: '{"product":"book"}')->toJson(); # {"product":"
 
 Returns the JSON text.
 
+```php
+SerializedPayload::fromEvent(event: new OrderPlaced(item: 'ink'))->toJson(); # {"item":"ink"}
+```
+
 ### TableLayout
 
 The names in your table. Pass one as the `tableLayout` of [DoctrineOutboxRepository](#doctrineoutboxrepository) when
@@ -572,6 +591,11 @@ $tableLayout->tableName; # order_events
 #### TableLayout::builder
 
 Creates a [TableLayoutBuilder](#tablelayoutbuilder-1) with the default names. What you do not change keeps its default.
+
+```php
+$tableLayout = TableLayout::builder()->withTableName(tableName: 'order_events')->build();
+$tableLayout->uniqueConstraint->name; # unq_outbox_events_aggregate_type_aggregate_id_aggregate_version
+```
 
 #### TableLayout::default
 
@@ -599,18 +623,36 @@ layout.
 
 Creates a builder with the default names, as [TableLayout::builder](#tablelayoutbuilder) does.
 
+```php
+TableLayoutBuilder::create()->build()->columns->payload; # payload
+```
+
 #### TableLayoutBuilder::withColumns
 
 Sets the [Columns](#columns). The default is the columns with their default names.
 
+```php
+$columns = Columns::builder()->withPayload(name: 'body')->build();
+TableLayout::builder()->withColumns(columns: $columns)->build()->columns->payload; # body
+```
+
 #### TableLayoutBuilder::withTableName
 
-Sets the name of the table. The default is `outbox_events`.
+Sets the name of the table. The default is `outbox_events`. It can have the schema too.
+
+```php
+TableLayout::builder()->withTableName(tableName: 'billing.outbox_events')->build()->tableName; # billing.outbox_events
+```
 
 #### TableLayoutBuilder::withUniqueConstraint
 
 Sets the name of the unique constraint. The default is
 `unq_outbox_events_aggregate_type_aggregate_id_aggregate_version`.
+
+```php
+$tableLayout = TableLayout::builder()->withUniqueConstraint(name: 'unq_order_events_version')->build();
+$tableLayout->uniqueConstraint->name; # unq_order_events_version
+```
 
 It must be the name in the database, or a `DuplicateAggregateVersion` is reported as a `DuplicateOutboxEvent`.
 PostgreSQL cuts names at 63 characters. SQLite never reports the name, so there it is always a `DuplicateOutboxEvent`.
@@ -618,6 +660,12 @@ PostgreSQL cuts names at 63 characters. SQLite never reports the name, so there 
 #### TableLayoutBuilder::build
 
 Returns the layout.
+
+```php
+$builder = TableLayout::builder();
+$builder->withTableName(tableName: 'order_events') === $builder; # true
+$builder->build()->tableName;                                    # order_events
+```
 
 ### UniqueConstraint
 
@@ -642,7 +690,14 @@ UniqueConstraint::default()->name; # unq_outbox_events_aggregate_type_aggregate_
 #### UniqueConstraint::isViolatedBy
 
 Tells whether the message of a `UniqueConstraintViolationException` of Doctrine DBAL has the name of this constraint.
-The repository uses it to choose between the two duplicate exceptions.
+The repository uses it to choose between the two duplicate exceptions. Here `$exception` is the
+`DuplicateAggregateVersion` that a `push` raised.
+
+```php
+$violation = $exception->getPrevious();
+UniqueConstraint::default()->isViolatedBy(exception: $violation);                               # true
+UniqueConstraint::named(name: 'unq_order_events_version')->isViolatedBy(exception: $violation); # false
+```
 
 ### Columns
 
@@ -673,6 +728,12 @@ $tableLayout->columns->eventType; # kind
 
 Creates a [ColumnsBuilder](#columnsbuilder-1) with the default names. What you do not change keeps its default.
 
+```php
+$columns = Columns::builder()->withPayload(name: 'body')->build();
+$columns->payload;  # body
+$columns->revision; # revision
+```
+
 #### Columns::default
 
 Creates the columns with the default names.
@@ -683,8 +744,22 @@ Columns::default()->eventType; # event_type
 
 #### Columns::from
 
-Creates the columns from all of their names. Use it to give an [IdentityColumn](#identitycolumn) of your own, as in the
-example of that interface.
+Creates the columns from all of their names. Use it to give an [IdentityColumn](#identitycolumn) of your own.
+
+```php
+$columns = Columns::from(
+    id: IdentityColumnType::BINARY->toColumn(name: 'id'),
+    payload: 'body',
+    revision: 'revision',
+    createdAt: 'created_at',
+    eventType: 'kind',
+    occurredAt: 'occurred_at',
+    aggregateId: IdentityColumnType::STRING->toColumn(name: 'order_number'),
+    aggregateType: 'aggregate_type',
+    aggregateVersion: 'aggregate_version'
+);
+$columns->aggregateId->name(); # order_number
+```
 
 ### ColumnsBuilder
 
@@ -695,39 +770,78 @@ columns.
 
 Creates a builder with the default names, as [Columns::builder](#columnsbuilder) does.
 
+```php
+ColumnsBuilder::create()->build()->aggregateId->name(); # aggregate_id
+```
+
 #### ColumnsBuilder::withId
 
 Sets the name of the column of the event identifier, and its [IdentityColumnType](#identitycolumntype). The default is
 `id`, as `BINARY`.
 
+```php
+$columns = Columns::builder()->withId(name: 'event_id', type: IdentityColumnType::BINARY)->build();
+strlen($columns->id->convert(identityValue: '018f8e94-1c2a-7c3d-9b4e-5f6a7b8c9d0e')); # 16
+```
+
 #### ColumnsBuilder::withPayload
 
 Sets the name of the column of the payload. The default is `payload`.
+
+```php
+Columns::builder()->withPayload(name: 'body')->build()->payload; # body
+```
 
 #### ColumnsBuilder::withRevision
 
 Sets the name of the column of the revision. The default is `revision`.
 
+```php
+Columns::builder()->withRevision(name: 'event_revision')->build()->revision; # event_revision
+```
+
 #### ColumnsBuilder::withEventType
 
 Sets the name of the column of the event type. The default is `event_type`.
 
+```php
+Columns::builder()->withEventType(name: 'kind')->build()->eventType; # kind
+```
+
 #### ColumnsBuilder::withOccurredAt
 
 Sets the name of the column of the moment of the event. The default is `occurred_at`.
+
+```php
+Columns::builder()->withOccurredAt(name: 'happened_at')->build()->occurredAt; # happened_at
+```
 
 #### ColumnsBuilder::withAggregateId
 
 Sets the name of the column of the aggregate identity, and its [IdentityColumnType](#identitycolumntype). The default is
 `aggregate_id`, as `BINARY`.
 
+```php
+$columns = Columns::builder()->withAggregateId(name: 'order_number', type: IdentityColumnType::STRING)->build();
+$columns->aggregateId->convert(identityValue: 1042); # 1042
+```
+
 #### ColumnsBuilder::withAggregateType
 
-Sets the name of the column of the aggregate type. The default is `aggregate_type`.
+Sets the name of the column of the aggregate type. The default is `aggregate_type`. Every name is written in the
+statement as it is, so quote one that is a reserved word of the database.
+
+```php
+Columns::builder()->withAggregateType(name: '`group`')->build()->aggregateType; # `group`
+```
 
 #### ColumnsBuilder::withAggregateVersion
 
 Sets the name of the column of the aggregate version. The default is `aggregate_version`.
+
+```php
+Columns::builder()->withAggregateVersion(name: 'position')->build()->aggregateVersion; # position
+```
 
 #### ColumnsBuilder::withCreatedAt
 
@@ -735,9 +849,19 @@ Sets the name of the column of the insertion moment. The default is `created_at`
 because the database fills that column. It only gives the name to code of yours that reads `$columns->createdAt`, such
 as a migration.
 
+```php
+Columns::builder()->withCreatedAt(name: 'inserted_at')->build()->createdAt; # inserted_at
+```
+
 #### ColumnsBuilder::build
 
 Returns the columns.
+
+```php
+$builder = Columns::builder()->withPayload(name: 'body')->withEventType(name: 'kind');
+$builder->build()->eventType;            # kind
+$builder->build() == Columns::default(); # false
+```
 
 ### IdentityColumnType
 
@@ -844,9 +968,17 @@ $columns->aggregateId->convert(identityValue: ['tenantId' => 'tenant-1']); # {"t
 
 Returns the name of the column.
 
+```php
+new JsonIdentityColumn(name: 'aggregate_id')->name(); # aggregate_id
+```
+
 #### IdentityColumn::convert
 
 Returns the text to store. It receives the value of the identity as it is, an array included.
+
+```php
+new JsonIdentityColumn(name: 'aggregate_id')->convert(identityValue: ['tenant-1', 42]); # ["tenant-1",42]
+```
 
 ### DoctrineInboxRepository
 
@@ -893,7 +1025,8 @@ CREATE INDEX idx_inbox_events_processed_at ON inbox_events (processed_at);
 
 **The primary key is what refuses a repeated event.** Without it, every delivery takes effect.
 
-A `UUID` column receives text, so set the identifier to `STRING`, as shown in [InboxTableLayout](#inboxtablelayout).
+For the `UUID` column set the identifier to `STRING`, as shown in [InboxTableLayout](#inboxtablelayout). The default
+`BINARY` fails there when the connection emulates the prepared statements.
 
 Two consumers that react to the same event in one database need a table each, or only the first one takes effect.
 
@@ -994,19 +1127,38 @@ InboxTableLayout::default()->tableName; # inbox_events
 Sets the name of the column of the event identifier, and its [IdentityColumnType](#identitycolumntype). The default is
 `event_id`, as `BINARY`.
 
+```php
+$tableLayout = InboxTableLayout::default()->withEventId(name: 'message_id', type: IdentityColumnType::STRING);
+$tableLayout->eventId->convert(identityValue: 'evt_1PqL'); # evt_1PqL
+```
+
 Use `STRING` when the producer gives identifiers that are not UUIDs, with a text column such as `VARCHAR(120)`.
 
 #### InboxTableLayout::withProducer
 
 Sets the name of the column of the producer. The default is `producer`.
 
+```php
+$tableLayout = InboxTableLayout::default();
+$tableLayout->withProducer(name: 'source')->producer; # source
+$tableLayout->producer;                               # producer
+```
+
 #### InboxTableLayout::withEventType
 
 Sets the name of the column of the event type. The default is `event_type`.
 
+```php
+InboxTableLayout::default()->withEventType(name: 'message_type')->eventType; # message_type
+```
+
 #### InboxTableLayout::withTableName
 
 Sets the name of the table. The default is `inbox_events`.
+
+```php
+InboxTableLayout::default()->withTableName(tableName: 'billing_inbox_events')->tableName; # billing_inbox_events
+```
 
 ## FAQ
 
@@ -1077,6 +1229,9 @@ COMMIT;
 
 On MySQL and MariaDB keep `READ COMMITTED`, or each `push` waits until the relay commits. On PostgreSQL leave out both
 `SET` lines, because that level is the default and a `TIMESTAMPTZ` is read with its offset.
+
+On MySQL, while most of the rows are pending, that query can lock all of them, and a second relay receives none. When
+you run several relays, write `FROM outbox_events FORCE INDEX (idx_outbox_events_relayed_at_created_at_id)`.
 
 Keep both columns in the `ORDER BY`. On MySQL and MariaDB the rows of one insert have the same `created_at`, and the
 `id` gives their order.

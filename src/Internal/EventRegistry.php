@@ -8,7 +8,6 @@ use TinyBlocks\Outbox\Exceptions\EventAlreadyProcessed;
 
 final class EventRegistry
 {
-    /** @var array<string, array<string, string>> */
     private array $events = [];
 
     public function add(string $eventId, string $producer, string $eventType): void
