@@ -37,6 +37,7 @@
         "tiny-blocks/building-blocks": "^8.1",
         "tiny-blocks/collection": "^2.10",
         "tiny-blocks/mapper": "^3.6",
+        "tiny-blocks/time": "^2.13",
         "tiny-blocks/uuid": "^1.1"
     },
     "require-dev": {
@@ -47,8 +48,7 @@
         "slevomat/coding-standard": "^8.32",
         "squizlabs/php_codesniffer": "^4.0",
         "tiny-blocks/docker-container": "^7.0",
-        "tiny-blocks/environment-variable": "^3.1",
-        "tiny-blocks/time": "^2.12"
+        "tiny-blocks/environment-variable": "^3.1"
     },
     "minimum-stability": "stable",
     "prefer-stable": true,
