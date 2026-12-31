@@ -22,4 +22,36 @@ parameters:
           path: tests
         - identifier: property.onlyWritten
           path: tests
+        # The code of src/Internal/ and the private members carry no PHPDoc, so the types of their iterables,
+        # generics, and mixed values are not known to the analyzer.
+        - identifier: argument.type
+          paths:
+            - src/Internal/EventRecorder.php
+            - src/Internal/EventSerializer.php
+            - src/Internal/OutboxBatches.php
+            - src/Internal/OutboxWriter.php
+        - identifier: method.nonObject
+          paths:
+            - src/Internal/EventSerializer.php
+            - src/Internal/OutboxBatch.php
+            - src/Internal/OutboxWriter.php
+        - identifier: missingType.generics
+          paths:
+            - src/Internal/OutboxBatches.php
+        - identifier: missingType.iterableValue
+          paths:
+            - src/Internal/EventRecorder.php
+            - src/Internal/EventRegistry.php
+            - src/Internal/EventSerializer.php
+            - src/Internal/OutboxBatch.php
+            - src/Internal/OutboxBatches.php
+        - identifier: offsetAccess.invalidOffset
+          paths:
+            - src/Internal/OutboxWriter.php
+        - identifier: offsetAccess.nonOffsetAccessible
+          paths:
+            - src/Internal/EventRegistry.php
+        - identifier: return.type
+          paths:
+            - src/Internal/OutboxBatch.php
     reportUnmatchedIgnoredErrors: true

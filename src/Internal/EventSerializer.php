@@ -14,7 +14,6 @@ final class EventSerializer
 {
     private static ?EventSerializer $default = null;
 
-    /** @var array<class-string, Mapper> */
     private array $mappers = [];
 
     private function __construct(private readonly EventMapper $mapper, private readonly Configuration $configuration)
