@@ -8,6 +8,7 @@ use DateInterval;
 use TinyBlocks\Mapper\Codec;
 use TinyBlocks\Mapper\Mapper;
 use TinyBlocks\Mapper\Structured;
+use TinyBlocks\Time\CalendarInterval;
 
 final readonly class EventMapper
 {
@@ -23,7 +24,9 @@ final readonly class EventMapper
 
         return new EventMapper(mapper: $mapper->withMapping(type: DateInterval::class, mapping: Codec::from(
             decode: static fn(string $duration): DateInterval => new DateInterval(duration: $duration),
-            encode: static fn(DateInterval $interval): string => Duration::from(interval: $interval)->toText()
+            encode: static fn(DateInterval $interval): string => CalendarInterval::fromDateInterval(
+                interval: $interval
+            )->toString()
         )));
     }
 
